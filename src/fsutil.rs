@@ -275,6 +275,8 @@ pub struct JobState {
     pub current: String,
     pub finished: bool,
     pub errors: Vec<String>,
+    /// Các file/thư mục được tạo ở cấp trên cùng của đích (để chọn chúng sau khi chép xong)
+    pub created: Vec<PathBuf>,
 }
 
 pub struct Job {
@@ -392,6 +394,7 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                     continue;
                 }
                 let Some(t) = resolve_target(job, &t, ow) else { continue };
+                job.state.lock().unwrap().created.push(t.clone());
                 if job.kind == JobKind::Move && fs::rename(&s, &t).is_ok() {
                     job.state.lock().unwrap().done_files += 1;
                     continue;

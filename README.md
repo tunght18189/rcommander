@@ -46,7 +46,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Icon file lấy theo ứng dụng mặc định của Windows** (file .exe hiện icon riêng của nó).
 
 **Tab**
-- Nhiều tab cho mỗi khung (Ctrl+T, Ctrl+W, Ctrl+Tab). Tab tự xuống dòng khi có nhiều tab.
+- Nhiều tab cho mỗi khung (Ctrl+T, Ctrl+W, Ctrl+Tab). **Tab xuống nhiều dòng** khi mở nhiều tab. Có thể chuyển sang một dòng cuộn ngang trong menu Hiển thị.
 - **Đổi màu tab**: chuột phải vào tab rồi chọn một màu có sẵn, hoặc "Màu khác" để tự chọn.
 - Khóa tab, đổi tên tab, nhân bản tab, đóng các tab khác. Bấm chuột giữa để đóng tab.
 - **Ghi nhớ trạng thái tab**: khi mở lại chương trình, mỗi tab giữ nguyên thư mục, cách sắp xếp (tên / đuôi / kích thước / ngày, tăng hay giảm), file đang chọn, lịch sử Lùi/Tiến, màu, tên và trạng thái khóa.
@@ -70,6 +70,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
   - **Chỉ chạy ứng dụng**: bấm nút là chạy ứng dụng, không mở kèm file nào.
   Cũng đổi được trong Cài đặt › Thanh truy cập nhanh, cột "Mở file đang chọn". Kéo file thả vào nút luôn mở file bằng ứng dụng đó, ở cả hai chế độ.
 - Tham số nâng cao: `%s` là các file đang chọn, `%f` là file dưới con trỏ, `%d` là thư mục hiện tại.
+- **Icon riêng cho từng nút**: chuột phải vào nút › Icon. Chọn từ file `.ico`, `.png`, `.exe`, `.dll`, hoặc chọn một emoji. Cũng chỉnh được ở cột Icon trong Cài đặt › Thanh truy cập nhanh.
 - Menu **Mở bằng…** khi chuột phải vào file, có thể lọc theo đuôi file.
 - **Yêu thích**: Ctrl+D để thêm, nút ★ trên mỗi khung để mở nhanh.
 
@@ -83,7 +84,16 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
   mở bằng ứng dụng đã cấu hình hoặc ứng dụng trên thanh công cụ, tô màu, sao chép/di chuyển sang khung kia, chép đường dẫn.
   Shift+chuột phải hiện thêm lệnh mở rộng (giống Explorer). Shift+F10 mở menu bằng bàn phím. Có thể tắt trong Cài đặt › Chung để dùng menu riêng của RCommander.
 - Ctrl+C / Ctrl+X / Ctrl+V dùng chung clipboard với Windows Explorer. Alt+Enter mở Properties.
-- Gõ chữ để tìm nhanh, Ctrl+F để lọc, Space trên thư mục để tính dung lượng.
+- **Lọc khi gõ**: đang ở trong thư mục mà gõ chữ thì danh sách chỉ còn các mục có chứa chuỗi đó. Ô lọc hiện ở thanh trạng thái phía dưới khung, kèm số mục khớp.
+  Backspace xóa bớt ký tự, Esc hoặc nút ✖ để bỏ lọc. Dùng được ký tự đại diện (`*.pdf`) và nhiều mẫu cách nhau bởi `;` (`*.doc*;*.xls*`). Ctrl+F mở ô lọc.
+- **Tìm kiếm**: ô tìm kiếm riêng trên thanh công cụ. Bấm vào ô hoặc nhấn Alt+F7 / Ctrl+Shift+F, gõ rồi nhấn Enter.
+  Chương trình tìm theo tên trong thư mục hiện tại và mọi thư mục con, chạy nền. Kết quả hiện trong một tab 🔍 riêng.
+  Trong tab kết quả: Enter mở file, Ctrl+Enter tới thư mục chứa file, Backspace thoát về thư mục.
+- **Sao chép hoặc kéo thả xong**: con trỏ ở khung đích tự đặt vào file vừa chép; chép nhiều file thì cả nhóm được đánh dấu.
+- **Thanh địa chỉ dạng từng đoạn**: `H: › OneDrive › GKFV › 2026`. Bấm vào đoạn nào thì chuyển tới thư mục đó. Bấm vào chỗ trống trên thanh (hoặc Ctrl+L) để gõ địa chỉ mới, kể cả `\\server\share`.
+- **Kéo đổi độ rộng cột** Tên / Đuôi / Kích thước / Ngày ở ranh giới tiêu đề cột. Bấm đúp vào ranh giới để về mặc định.
+- **Bấm vào chỗ trống** bên dưới danh sách để lên thư mục cha, giống Double Commander. Chọn Bấm đúp (mặc định), Bấm một lần hoặc Tắt trong Cài đặt › Chung.
+- Space trên thư mục để tính dung lượng.
 - Danh sách tự làm mới khi thư mục thay đổi. Đọc ổ mạng `\\server\share` ở luồng nền nên không làm treo giao diện.
 
 Xem toàn bộ phím tắt trong menu **Trợ giúp › Phím tắt**.

@@ -22,6 +22,9 @@ pub struct QuickItem {
     /// Tham số khi chạy ứng dụng. %f = file đang chọn, %s = các file được đánh dấu, %d = thư mục hiện tại
     #[serde(default)]
     pub args: String,
+    /// Icon riêng: đường dẫn file ảnh/.ico/.exe/.dll, hoặc một emoji. None = icon mặc định
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// Ứng dụng trong menu "Mở bằng…"
@@ -306,6 +309,14 @@ pub struct Config {
     pub recent_colors: Vec<Rgb>,
     /// 16 màu tùy chỉnh của hộp thoại chọn màu Windows
     pub custom_colors: Vec<u32>,
+    /// Độ rộng cột Đuôi, Kích thước, Ngày (0 = tự động). Cột Tên chiếm phần còn lại.
+    pub col_widths: [f32; 3],
+    /// Gõ chữ trong danh sách = lọc (false: nhảy tới file theo tên)
+    pub type_to_filter: bool,
+    /// Bấm vào chỗ trống trong danh sách: 0 = không làm gì, 1 = bấm đúp lên thư mục cha, 2 = bấm một lần
+    pub empty_click: u8,
+    /// Tab xuống nhiều dòng khi không đủ chỗ (false: một dòng, cuộn ngang)
+    pub tabs_multiline: bool,
 }
 
 impl Default for Config {
@@ -318,6 +329,7 @@ impl Default for Config {
                     path: p.to_string_lossy().into_owned(),
                     kind: QuickKind::Folder,
                     args: String::new(),
+                    icon: None,
                 });
             }
         };
@@ -330,12 +342,14 @@ impl Default for Config {
                 path: "cmd.exe".into(),
                 kind: QuickKind::App,
                 args: String::new(),
+                icon: None,
             });
             quick.push(QuickItem {
                 name: "Notepad".into(),
                 path: "notepad.exe".into(),
                 kind: QuickKind::App,
                 args: "\"%f\"".into(),
+                icon: None,
             });
         }
         let open_with = if cfg!(windows) {
@@ -421,6 +435,10 @@ impl Default for Config {
             ext_colors: true,
             recent_colors: Vec::new(),
             custom_colors: vec![0xFFFFFF; 16],
+            col_widths: [0.0; 3],
+            type_to_filter: true,
+            empty_click: 1,
+            tabs_multiline: true,
         }
     }
 }

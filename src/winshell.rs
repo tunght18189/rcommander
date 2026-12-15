@@ -40,7 +40,7 @@ pub enum MenuOutcome {
 
 /// Các đuôi file có icon riêng cho từng file (không dùng chung theo đuôi)
 pub fn icon_is_per_file(ext: &str) -> bool {
-    matches!(ext, "exe" | "ico" | "lnk" | "url" | "cur" | "ani" | "scr" | "msc" | "appref-ms" | "cpl")
+    matches!(ext, "exe" | "dll" | "ico" | "lnk" | "url" | "cur" | "ani" | "scr" | "msc" | "appref-ms" | "cpl")
 }
 
 // ===========================================================================

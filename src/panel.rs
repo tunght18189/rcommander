@@ -6,7 +6,51 @@ use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime};
+
+/// Tin nhắn từ luồng tìm kiếm
+pub enum SearchMsg {
+    Found(Vec<Entry>),
+    Done,
+}
+
+/// So khớp tên với mẫu lọc: có * hoặc ? thì là ký tự đại diện (vd: *.pdf), không có thì là "chứa chuỗi".
+/// Nhiều mẫu cách nhau bởi dấu ; (vd: *.doc*;*.xls*)
+pub fn name_matches(name: &str, pattern: &str) -> bool {
+    let name = name.to_lowercase();
+    pattern.split(';').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).any(|p| {
+        if p.contains('*') || p.contains('?') { glob(&name, &p) } else { name.contains(&p) }
+    })
+}
+
+fn glob(s: &str, p: &str) -> bool {
+    let s: Vec<char> = s.chars().collect();
+    let p: Vec<char> = p.chars().collect();
+    let (mut si, mut pi) = (0usize, 0usize);
+    let (mut star, mut mark) = (None, 0usize);
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+            si += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = si;
+            pi += 1;
+        } else if let Some(st) = star {
+            pi = st + 1;
+            mark += 1;
+            si = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SortKey {
@@ -46,6 +90,10 @@ pub struct Tab {
     pub path_edit: Option<String>,
     pub anchor: Option<usize>,
     pub row_h: f32,
+    /// Tab đang hiện kết quả tìm kiếm (từ khóa)
+    pub search: Option<String>,
+    pub search_rx: Option<Receiver<SearchMsg>>,
+    pub search_cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Tab {
@@ -76,6 +124,9 @@ impl Tab {
             path_edit: None,
             anchor: None,
             row_h: ROW_H_HINT,
+            search: None,
+            search_rx: None,
+            search_cancel: None,
         }
     }
 
@@ -120,6 +171,9 @@ impl Tab {
     }
 
     pub fn label(&self) -> String {
+        if let Some(q) = &self.search {
+            return format!("🔍 {q}");
+        }
         if let Some(t) = &self.title
             && !t.is_empty()
         {
@@ -131,6 +185,10 @@ impl Tab {
 
     /// Bắt đầu đọc thư mục ở luồng nền
     pub fn reload(&mut self, show_hidden: bool, ctx: &egui::Context) {
+        if self.search.is_some() {
+            self.start_search(show_hidden, ctx);
+            return;
+        }
         let (tx, rx) = channel();
         let p = self.path.clone();
         let ctx = ctx.clone();
@@ -144,8 +202,116 @@ impl Tab {
         self.last_check = Instant::now();
     }
 
+    /// Bắt đầu tìm kiếm (theo tên, cả thư mục con) từ thư mục hiện tại
+    pub fn start_search(&mut self, show_hidden: bool, ctx: &egui::Context) {
+        self.stop_search();
+        let Some(q) = self.search.clone() else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.search_cancel = Some(cancel.clone());
+        let (tx, rx) = channel();
+        self.search_rx = Some(rx);
+        self.entries.clear();
+        self.entries.push(Entry {
+            name: "..".into(),
+            path: self.path.clone(),
+            is_dir: true,
+            is_parent: true,
+            size: 0,
+            modified: None,
+            ext: String::new(),
+            hidden: false,
+        });
+        self.selected.clear();
+        self.error = None;
+        self.cursor = 0;
+        self.rebuild_view(None);
+        let root = self.path.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut stack = vec![root.clone()];
+            let mut batch = Vec::new();
+            let mut last = Instant::now();
+            while let Some(d) = stack.pop() {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Ok(list) = fsutil::list_dir(&d, show_hidden) else { continue };
+                for mut e in list.into_iter().filter(|e| !e.is_parent) {
+                    if e.is_dir {
+                        stack.push(e.path.clone());
+                    }
+                    if name_matches(&e.name, &q) {
+                        // hiện đường dẫn tương đối so với thư mục gốc
+                        if let Ok(rel) = e.path.strip_prefix(&root) {
+                            e.name = rel.to_string_lossy().into_owned();
+                        }
+                        batch.push(e);
+                    }
+                }
+                if !batch.is_empty() && (batch.len() >= 500 || last.elapsed().as_millis() > 150) {
+                    if tx.send(SearchMsg::Found(std::mem::take(&mut batch))).is_err() {
+                        return;
+                    }
+                    last = Instant::now();
+                    ctx.request_repaint();
+                }
+            }
+            if !batch.is_empty() {
+                let _ = tx.send(SearchMsg::Found(batch));
+            }
+            let _ = tx.send(SearchMsg::Done);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn stop_search(&mut self) {
+        if let Some(c) = self.search_cancel.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.search_rx = None;
+    }
+
+    pub fn is_searching(&self) -> bool {
+        self.search_rx.is_some()
+    }
+
+    /// Thoát chế độ tìm kiếm, trở về danh sách thư mục bình thường
+    pub fn exit_search(&mut self, show_hidden: bool, ctx: &egui::Context) {
+        self.stop_search();
+        self.search = None;
+        self.reload(show_hidden, ctx);
+    }
+
     /// Kiểm tra kết quả đọc thư mục. Trả về true nếu vừa tải xong.
     pub fn poll(&mut self) -> bool {
+        if let Some(rx) = &self.search_rx {
+            let mut got = false;
+            let mut done = false;
+            while let Ok(m) = rx.try_recv() {
+                match m {
+                    SearchMsg::Found(v) => {
+                        self.entries.extend(v);
+                        got = true;
+                    }
+                    SearchMsg::Done => done = true,
+                }
+            }
+            if done {
+                self.search_rx = None;
+                self.search_cancel = None;
+            }
+            if got {
+                let keep = self.current().map(|e| e.path.clone());
+                self.sort_entries();
+                self.rebuild_view(None);
+                if let Some(k) = keep
+                    && let Some(pos) = self.view.iter().position(|&i| self.entries[i].path == k)
+                {
+                    self.cursor = pos;
+                }
+            }
+            return got;
+        }
         let Some(rx) = &self.loading else { return false };
         let Ok(r) = rx.try_recv() else { return false };
         self.loading = None;
@@ -208,7 +374,7 @@ impl Tab {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.is_parent || f.is_empty() || e.name.to_lowercase().contains(&f))
+            .filter(|(_, e)| e.is_parent || f.is_empty() || name_matches(&e.name, &f))
             .map(|(i, _)| i)
             .collect();
         if let Some(n) = focus_name
@@ -332,6 +498,10 @@ impl Tab {
     /// Chuyển đến thư mục mới (có lưu lịch sử)
     pub fn go(&mut self, path: PathBuf, focus: Option<String>, show_hidden: bool, ctx: &egui::Context) {
         let path = normalize(&path);
+        if self.search.is_some() {
+            self.stop_search();
+            self.search = None;
+        }
         if path_key(&path) != path_key(&self.path) {
             self.history.truncate(self.hist_pos + 1);
             self.history.push(path.clone());
@@ -357,6 +527,8 @@ impl Tab {
             return;
         }
         self.hist_pos = np as usize;
+        self.stop_search();
+        self.search = None;
         self.path = self.history[self.hist_pos].clone();
         self.selected.clear();
         self.cursor = 0;
@@ -366,6 +538,9 @@ impl Tab {
 
     /// Tự làm mới khi nội dung thư mục thay đổi (chỉ với ổ cục bộ)
     pub fn auto_refresh(&mut self, show_hidden: bool, ctx: &egui::Context) {
+        if self.search.is_some() {
+            return;
+        }
         if self.loading.is_some() || self.last_check.elapsed().as_millis() < 1500 {
             return;
         }

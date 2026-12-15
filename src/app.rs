@@ -2515,10 +2515,11 @@ impl App {
         let mut changed = false;
         egui::Window::new(tr("Cài đặt"))
             .open(&mut open)
-            .default_size([620.0, 440.0])
+            .default_size([980.0, 560.0])
+            .min_size([520.0, 300.0])
             .resizable(true)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::General, tr("Chung"));
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::Quick, tr("Thanh truy cập nhanh"));
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::OpenWith, tr("Mở bằng…"));
@@ -2527,7 +2528,7 @@ impl App {
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::Highlights, tr("File đã tô màu"));
                 });
                 ui.separator();
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.settings_tab {
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| match self.settings_tab {
                     SettingsTab::General => {
                         changed |= ui.checkbox(&mut self.cfg.show_hidden, tr("Hiện file ẩn / hệ thống")).changed();
                         changed |= ui.checkbox(&mut self.cfg.confirm_delete, tr("Hỏi lại trước khi xóa")).changed();
@@ -2583,7 +2584,7 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.label(tr("Trình soạn thảo (F4):"));
-                            changed |= ui.text_edit_singleline(&mut self.cfg.editor).changed();
+                            changed |= field(ui, &mut self.cfg.editor, 320.0).changed();
                             if ui.button("…").clicked()
                                 && let Some(f) = pick_program()
                             {
@@ -2644,9 +2645,9 @@ impl App {
                             ui.strong(tr("Đuôi file (vd: jpg,png)"));
                             ui.end_row();
                             for (i, a) in self.cfg.open_with.iter_mut().enumerate() {
-                                changed |= ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(100.0)).changed();
+                                changed |= field(ui, &mut a.name, 150.0).changed();
                                 ui.horizontal(|ui| {
-                                    changed |= ui.add(egui::TextEdit::singleline(&mut a.path).desired_width(180.0)).changed();
+                                    changed |= field(ui, &mut a.path, 360.0).changed();
                                     if ui.small_button("…").clicked()
                                         && let Some(f) = pick_program()
                                     {
@@ -2654,8 +2655,8 @@ impl App {
                                         changed = true;
                                     }
                                 });
-                                changed |= ui.add(egui::TextEdit::singleline(&mut a.args).desired_width(70.0)).changed();
-                                changed |= ui.add(egui::TextEdit::singleline(&mut a.extensions).desired_width(130.0)).changed();
+                                changed |= field(ui, &mut a.args, 80.0).changed();
+                                changed |= field(ui, &mut a.extensions, 180.0).changed();
                                 if ui.small_button("✖").clicked() {
                                     del = Some(i);
                                 }
@@ -2748,10 +2749,15 @@ impl App {
                             let hwnd = self.hwnd;
                             let config::Config { color_rules, recent_colors, custom_colors, .. } = &mut self.cfg;
                             let mut cx = colorpick::Ctx { recent: recent_colors, custom: custom_colors, hwnd };
+                            ui.strong(tr("Màu"));
+                            ui.strong(tr("Tên"));
+                            ui.strong(tr("Đuôi file (vd: jpg,png)"));
+                            ui.label("");
+                            ui.end_row();
                             for (i, r) in color_rules.iter_mut().enumerate() {
                                 changed |= colorpick::field(ui, &mut r.color, Some(wtext), &mut cx);
-                                changed |= ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(110.0)).changed();
-                                changed |= ui.add(egui::TextEdit::singleline(&mut r.extensions).desired_width(300.0)).changed();
+                                changed |= field(ui, &mut r.name, 150.0).changed();
+                                changed |= field(ui, &mut r.extensions, 380.0).changed();
                                 if ui.small_button("✖").clicked() {
                                     del = Some(i);
                                 }
@@ -3443,7 +3449,7 @@ fn quick_editor(ui: &mut egui::Ui, items: &mut Vec<QuickItem>, id: &str, show_ki
             ui.horizontal(|ui| {
                 let mut ic = q.icon.clone().unwrap_or_default();
                 let r = ui
-                    .add(egui::TextEdit::singleline(&mut ic).desired_width(60.0).hint_text(tr("mặc định")))
+                    .add_sized([80.0, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut ic).hint_text(tr("mặc định")))
                     .on_hover_text(tr("Dán một emoji (vd: ⭐) hoặc đường dẫn file .ico/.png/.exe/.dll. Để trống = icon mặc định."));
                 if r.changed() {
                     q.icon = if ic.trim().is_empty() { None } else { Some(ic) };
@@ -3456,7 +3462,7 @@ fn quick_editor(ui: &mut egui::Ui, items: &mut Vec<QuickItem>, id: &str, show_ki
                     changed = true;
                 }
             });
-            changed |= ui.add(egui::TextEdit::singleline(&mut q.name).desired_width(100.0)).changed();
+            changed |= field(ui, &mut q.name, 150.0).changed();
             if show_kind {
                 egui::ComboBox::from_id_salt((id, i))
                     .selected_text(if q.kind == QuickKind::Folder { tr("Thư mục") } else { tr("Ứng dụng") })
@@ -3469,7 +3475,7 @@ fn quick_editor(ui: &mut egui::Ui, items: &mut Vec<QuickItem>, id: &str, show_ki
                 ui.label("");
             }
             ui.horizontal(|ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut q.path).desired_width(220.0)).changed();
+                changed |= field(ui, &mut q.path, 340.0).changed();
                 if ui.small_button("…").clicked() {
                     let pick = if q.kind == QuickKind::Folder { rfd::FileDialog::new().pick_folder() } else { pick_program() };
                     if let Some(f) = pick {
@@ -3489,7 +3495,7 @@ fn quick_editor(ui: &mut egui::Ui, items: &mut Vec<QuickItem>, id: &str, show_ki
                         q.args = platform::set_open_files(&q.args, open_sel);
                         changed = true;
                     }
-                    changed |= ui.add(egui::TextEdit::singleline(&mut q.args).desired_width(80.0)).changed();
+                    changed |= field(ui, &mut q.args, 90.0).changed();
                 });
             } else {
                 ui.label("");
@@ -3662,4 +3668,11 @@ fn clipboard_text() -> Option<String> {
     let t = arboard::Clipboard::new().ok()?.get_text().ok()?;
     let t = t.replace("\r\n", "\n");
     (!t.is_empty()).then_some(t)
+}
+
+/// Ô nhập chữ có độ rộng cố định (trong bảng lưới, `desired_width` có thể bị co lại)
+fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response {
+    let tip = text.clone();
+    let r = ui.add_sized([width, ui.spacing().interact_size.y], egui::TextEdit::singleline(text));
+    if tip.chars().count() > 12 { r.on_hover_text(tip) } else { r }
 }

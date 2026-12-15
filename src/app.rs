@@ -2078,7 +2078,9 @@ impl App {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 5.0;
         tab.row_h = row_h;
-        let full_w = ui.available_width();
+        // chừa chỗ cho thanh cuộn kiểu "luôn hiện" để nó không bị đẩy ra ngoài khung
+        let sb_w = if ui.spacing().scroll.floating { 0.0 } else { ui.spacing().scroll.allocated_width() };
+        let full_w = ui.available_width() - sb_w;
         let auto_date = ui.fonts_mut(|f| f.layout_no_wrap("00/00/0000 00:00".into(), font.clone(), Color32::WHITE).size().x) + 16.0;
         let cw = self.cfg.col_widths;
         let ext_w: f32 = if cw[0] > 0.0 { cw[0] } else { 60.0 };
@@ -2091,7 +2093,7 @@ impl App {
             (tr("Kích thước"), SortKey::Size, size_w),
             (tr("Ngày sửa"), SortKey::Date, date_w),
         ];
-        let (hrect, _) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::hover());
+        let (hrect, _) = ui.allocate_exact_size(Vec2::new(full_w + sb_w, row_h), Sense::hover());
         ui.painter().rect_filled(hrect, 0.0, c32(th.header_bg));
         let mut x = hrect.min.x;
         for (label, key, w) in cols {
@@ -2160,7 +2162,7 @@ impl App {
         let sizes = self.sizes.lock().unwrap();
         let cfg = &self.cfg;
         let lvl = if is_active { 1.0 } else { th.inactive_brightness };
-        ui.painter().rect_filled(Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, list_h)), 0.0, c32(crate::themeui::dim(th.list_bg, lvl)));
+        ui.painter().rect_filled(Rect::from_min_size(ui.cursor().min, Vec2::new(full_w + sb_w, list_h)), 0.0, c32(crate::themeui::dim(th.list_bg, lvl)));
         let icons = &mut self.icons;
         let show_icons = cfg.show_icons;
         let drag_pos = if self.drag.is_some() { ui.ctx().pointer_latest_pos() } else { None };
@@ -2744,6 +2746,17 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(tr("Cỡ chữ:"));
                             if ui.add(egui::Slider::new(&mut self.cfg.font_size, 10.0..=22.0).step_by(1.0)).changed() {
+                                apply_style(ctx, &self.cfg);
+                                changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut self.cfg.solid_scrollbar, tr("Thanh cuộn luôn hiện rõ (tắt: mỏng, chỉ to ra khi rê chuột)")).changed() {
+                                apply_style(ctx, &self.cfg);
+                                changed = true;
+                            }
+                            ui.label(tr("Độ rộng:"));
+                            if ui.add(egui::Slider::new(&mut self.cfg.scrollbar_width, 6.0..=20.0).step_by(1.0).suffix(" px")).changed() {
                                 apply_style(ctx, &self.cfg);
                                 changed = true;
                             }
@@ -3785,6 +3798,13 @@ fn apply_style(ctx: &egui::Context, cfg: &Config) {
         ]
         .into();
         s.spacing.button_padding = Vec2::new(6.0, 2.0);
+        let w = cfg.scrollbar_width.clamp(4.0, 24.0);
+        s.spacing.scroll = if cfg.solid_scrollbar {
+            // luôn hiện rõ, chiếm chỗ riêng bên phải danh sách
+            egui::style::ScrollStyle { bar_width: w, handle_min_length: 28.0, bar_inner_margin: 2.0, foreground_color: true, ..egui::style::ScrollStyle::solid() }
+        } else {
+            egui::style::ScrollStyle { bar_width: w, ..egui::style::ScrollStyle::floating() }
+        };
     });
 }
 

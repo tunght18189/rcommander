@@ -421,6 +421,8 @@ const EN: &[(&str, &str)] = &[
     ("{} mục không đưa vào Thùng rác được: quá lớn so với dung lượng Thùng rác của ổ đĩa, hoặc ổ đĩa không có Thùng rác (USB, ổ mạng…).", "{} item(s) can't be moved to the Recycle Bin: too large for the drive's Recycle Bin, or the drive has no Recycle Bin (USB, network…)."),
     ("Bạn có muốn xóa vĩnh viễn các mục này không? Không thể khôi phục lại.", "Delete these items permanently? This can't be undone."),
     ("Không xóa", "Don't delete"),
+    ("Thanh cuộn luôn hiện rõ (tắt: mỏng, chỉ to ra khi rê chuột)", "Always show scrollbars clearly (off: thin, expand on hover)"),
+    ("Độ rộng:", "Width:"),
     ("1 khung", "1 panel"),
     ("Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Tab để chuyển sang khung kia (Ctrl+F9)", "Show only one file panel, full height. Tab switches to the other panel (Ctrl+F9)"),
     ("Chỉ 1 khung duyệt file  (Ctrl+F9)", "Single file panel  (Ctrl+F9)"),

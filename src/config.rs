@@ -467,6 +467,10 @@ pub struct Config {
     pub click_clears_selection: bool,
     /// Chỉ hiện 1 khung duyệt file (khung đang dùng), cao hết chiều dọc
     pub single_panel: bool,
+    /// Thanh cuộn luôn hiện rõ (tắt: kiểu nổi, mỏng, chỉ to ra khi rê chuột)
+    pub solid_scrollbar: bool,
+    /// Độ rộng thanh cuộn (px)
+    pub scrollbar_width: f32,
 }
 
 impl Default for Config {
@@ -591,6 +595,8 @@ impl Default for Config {
             tabs_multiline: true,
             click_clears_selection: true,
             single_panel: false,
+            solid_scrollbar: true,
+            scrollbar_width: 12.0,
         }
     }
 }

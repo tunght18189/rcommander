@@ -25,6 +25,8 @@ Có hai bản, cả hai đều không cần cài đặt và không cần DLL đi
 
 Nếu `RCommander.exe` không mở được, thường gặp ở máy cũ, máy ảo hoặc khi dùng qua Remote Desktop, hãy dùng **`RCommander-OpenGL.exe`**. Đây là cùng một chương trình, chỉ khác cách vẽ giao diện. Bản portable cũng có sẵn cả hai file này.
 
+**Cập nhật bản portable:** giải nén bản mới rồi chép đè vào thư mục cũ. File `config.json` (cài đặt của bạn) không có trong gói `.zip` nên không bị ghi đè. Các tùy chọn mới tự nhận giá trị mặc định, các thiết lập cũ vẫn giữ nguyên. Với bản thường cũng vậy: chỉ cần thay file `.exe`.
+
 Bạn cũng có thể biến bản thường thành portable: tạo một file tên `portable` (không có đuôi) đặt cạnh `RCommander.exe`.
 
 **Ngôn ngữ:** vào menu *Hiển thị › 🌐 Ngôn ngữ / Language*, hoặc *Cấu hình › Cài đặt › Chung*. Có 3 lựa chọn: Tự động (theo ngôn ngữ của Windows), Tiếng Việt, English. Giao diện đổi ngay, không cần khởi động lại.
@@ -47,6 +49,12 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - Nhiều tab cho mỗi khung (Ctrl+T, Ctrl+W, Ctrl+Tab). Tab tự xuống dòng khi có nhiều tab.
 - **Đổi màu tab**: chuột phải vào tab rồi chọn một màu có sẵn, hoặc "Màu khác" để tự chọn.
 - Khóa tab, đổi tên tab, nhân bản tab, đóng các tab khác. Bấm chuột giữa để đóng tab.
+- **Ghi nhớ trạng thái tab**: khi mở lại chương trình, mỗi tab giữ nguyên thư mục, cách sắp xếp (tên / đuôi / kích thước / ngày, tăng hay giảm), file đang chọn, lịch sử Lùi/Tiến, màu, tên và trạng thái khóa.
+- **Mở lại tab vừa đóng**: Ctrl+Shift+T, nhớ 20 tab gần nhất.
+
+**Màu sắc** (Cấu hình › Cài đặt › Màu sắc)
+- Mẫu có sẵn: Sáng, Tối, Double Commander, Directory Opus, Norton / Far.
+- Chỉnh từng màu: nền danh sách, dòng xen kẽ, chữ file, chữ thư mục, **thanh chọn** (khung đang dùng) và chữ trên thanh chọn, khung thanh chọn ở khung kia, chữ mục đánh dấu, tiêu đề cột, thanh đường dẫn, viền khung đang dùng. Menu và nút kiểu tối.
 
 **Tô màu (highlight)**
 - **Tô màu nền file/thư mục**: chuột phải › Tô màu đánh dấu, hoặc phím Ctrl+1 … Ctrl+8. Ctrl+0 để bỏ.

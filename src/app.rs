@@ -71,6 +71,7 @@ enum Action {
     DropCopy { files: Vec<PathBuf>, dest: PathBuf, kind: JobKind },
     DropOnToolbar(Vec<PathBuf>),
     NativeMenu { p: usize, keyboard: bool },
+    ReopenTab,
 }
 
 /// Đang kéo file từ một khung
@@ -97,6 +98,7 @@ enum SettingsTab {
     OpenWith,
     Colors,
     Highlights,
+    Theme,
 }
 
 #[derive(Default)]
@@ -164,6 +166,11 @@ impl App {
         crate::i18n::apply("auto");
         let cfg = Config::load();
         crate::i18n::apply(&cfg.language);
+        let mut cfg = cfg;
+        // cấu hình cũ (trước khi có bảng màu) đang dùng giao diện tối
+        if cfg.dark_mode && !cfg.theme.dark_ui {
+            cfg.theme = config::Theme::dark();
+        }
         setup_fonts(&ctx);
         apply_style(&ctx, &cfg);
 
@@ -390,6 +397,7 @@ impl App {
                 (Key::A, true, false, false) => actions.push(Action::SelectAll(true)),
                 (Key::A, true, true, false) => actions.push(Action::SelectAll(false)),
                 (Key::I, true, false, false) => actions.push(Action::Invert),
+                (Key::T, true, true, false) => actions.push(Action::ReopenTab),
                 (Key::T, true, false, false) => actions.push(Action::NewTab(self.active)),
                 (Key::W, true, false, false) => {
                     let t = self.panels[self.active].active;
@@ -565,7 +573,12 @@ impl App {
                         self.set_status(tr("Tab đang khóa – mở khóa trước khi đóng"));
                         return;
                     }
-                    panel.tabs.remove(t);
+                    let closed = panel.tabs.remove(t);
+                    self.cfg.closed_tabs.push(closed.to_save());
+                    if self.cfg.closed_tabs.len() > 20 {
+                        self.cfg.closed_tabs.remove(0);
+                    }
+                    let panel = &mut self.panels[p];
                     if panel.active >= panel.tabs.len() || panel.active > t {
                         panel.active = panel.active.saturating_sub(1);
                     }
@@ -815,6 +828,18 @@ impl App {
             }
             Action::Dirty => self.dirty = true,
             Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::ReopenTab => {
+                if let Some(s) = self.cfg.closed_tabs.pop() {
+                    let mut t = Tab::from_save(&s);
+                    t.reload(hidden, ctx);
+                    let panel = &mut self.panels[self.active];
+                    panel.tabs.insert(panel.active + 1, t);
+                    panel.active += 1;
+                    self.dirty = true;
+                } else {
+                    self.set_status(tr("Không có tab nào vừa đóng"));
+                }
+            }
             Action::TogglePreview => {
                 self.cfg.show_preview = !self.cfg.show_preview;
                 self.dirty = true;
@@ -1048,6 +1073,12 @@ impl App {
                 if ui.add(egui::Button::new(tr("Đóng tab")).shortcut_text("Ctrl+W")).clicked() {
                     acts.push(Action::CloseTab { p, t });
                 }
+                if ui
+                    .add_enabled(!self.cfg.closed_tabs.is_empty(), egui::Button::new(tr("Mở lại tab vừa đóng")).shortcut_text("Ctrl+Shift+T"))
+                    .clicked()
+                {
+                    acts.push(Action::ReopenTab);
+                }
                 if ui.button(tr("Đổi tên tab…")).clicked() {
                     acts.push(Action::RenameTab { p, t });
                 }
@@ -1088,6 +1119,7 @@ impl App {
                     acts.push(Action::Dirty);
                 }
                 if ui.checkbox(&mut self.cfg.dark_mode, tr("Giao diện tối")).changed() {
+                    self.cfg.theme = if self.cfg.dark_mode { config::Theme::dark() } else { config::Theme::light() };
                     apply_style(ui.ctx(), &self.cfg);
                     acts.push(Action::Dirty);
                 }
@@ -1339,14 +1371,15 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(160.0), row_h), Sense::click());
         let is_cur = key == cur_key;
         let vis = ui.visuals();
+        let th = self.cfg.theme;
         if is_cur {
-            ui.painter().rect_filled(rect, 2.0, vis.selection.bg_fill);
+            ui.painter().rect_filled(rect, 2.0, c32(th.cursor_bg));
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, 2.0, vis.widgets.hovered.bg_fill);
         }
         let x0 = rect.min.x + 4.0 + depth as f32 * 14.0;
         let arrow_rect = Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0));
-        let col = if is_cur { vis.selection.stroke.color } else { vis.text_color() };
+        let col = if is_cur { c32(th.cursor_text) } else { vis.text_color() };
         paint_triangle(ui.painter(), arrow_rect, expanded, col);
         let tex = if self.cfg.show_icons {
             if depth == 0 { self.icons.get_path(path) } else { self.icons.get(path, true, "") }
@@ -1582,8 +1615,9 @@ impl App {
 
         // --- Thanh đường dẫn
         let tab = panel.tab_mut();
-        let path_fill = if is_active { vis.selection.bg_fill } else { vis.widgets.inactive.bg_fill };
-        let path_text_col = if is_active { vis.selection.stroke.color } else { vis.text_color() };
+        let th = self.cfg.theme;
+        let path_fill = c32(if is_active { th.path_active_bg } else { th.path_inactive_bg });
+        let path_text_col = c32(if is_active { th.path_active_text } else { th.path_inactive_text });
         egui::Frame::NONE.fill(path_fill).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(edit) = &mut tab.path_edit {
@@ -1653,7 +1687,7 @@ impl App {
             (tr("Ngày sửa"), SortKey::Date, date_w),
         ];
         let (hrect, _) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::hover());
-        ui.painter().rect_filled(hrect, 0.0, vis.widgets.inactive.weak_bg_fill);
+        ui.painter().rect_filled(hrect, 0.0, c32(th.header_bg));
         let mut x = hrect.min.x;
         for (label, key, w) in cols {
             let r = Rect::from_min_size(Pos2::new(x, hrect.min.y), Vec2::new(w, row_h));
@@ -1664,7 +1698,7 @@ impl App {
                 egui::Align2::LEFT_CENTER,
                 format!("{label}{arrow}"),
                 font.clone(),
-                vis.strong_text_color(),
+                c32(th.header_text),
             );
             ui.painter().vline(r.max.x - 1.0, r.y_range(), vis.widgets.noninteractive.bg_stroke);
             if resp.clicked() {
@@ -1687,8 +1721,7 @@ impl App {
         }
         let sizes = self.sizes.lock().unwrap();
         let cfg = &self.cfg;
-        let text_col = vis.text_color();
-        let sel_col = Color32::from_rgb(220, 40, 40);
+        ui.painter().rect_filled(Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, list_h)), 0.0, c32(th.list_bg));
         let icons = &mut self.icons;
         let show_icons = cfg.show_icons;
         let drag_pos = if self.drag.is_some() { ui.ctx().pointer_latest_pos() } else { None };
@@ -1714,31 +1747,32 @@ impl App {
                     let is_cur = row == tab_ref.cursor;
                     let selected = tab_ref.is_selected(e);
                     let hl = if cfg.highlights.is_empty() { None } else { cfg.highlights.get(&path_key(&e.path)).copied() };
-                    if row % 2 == 1 {
-                        painter.rect_filled(r, 0.0, vis.faint_bg_color);
+                    if th.alt_rows && row % 2 == 1 {
+                        painter.rect_filled(r, 0.0, c32(th.alt_bg));
                     }
                     if let Some(c) = hl {
                         painter.rect_filled(r, 0.0, c32(c));
                     }
                     let mut col = match hl {
                         Some(c) => contrast(c),
-                        None => cfg.rule_color(&e.ext).map(c32).unwrap_or(text_col),
+                        None if e.is_dir => c32(th.dir_text),
+                        None => cfg.rule_color(&e.ext).map(c32).unwrap_or(c32(th.text)),
                     };
                     if e.hidden && hl.is_none() {
                         col = col.gamma_multiply(0.55);
                     }
                     if is_cur {
                         if is_active {
-                            painter.rect_filled(r, 0.0, vis.selection.bg_fill);
-                            col = vis.selection.stroke.color;
+                            painter.rect_filled(r, 0.0, c32(th.cursor_bg));
+                            col = c32(th.cursor_text);
                         } else {
-                            painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.0, vis.selection.bg_fill), egui::StrokeKind::Inside);
+                            painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, c32(th.cursor_inactive)), egui::StrokeKind::Inside);
                         }
                     } else if resp.hovered() {
                         painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.0, vis.widgets.hovered.bg_stroke.color), egui::StrokeKind::Inside);
                     }
                     if selected {
-                        col = if is_cur && is_active { Color32::from_rgb(255, 210, 90) } else { sel_col };
+                        col = c32(if is_cur && is_active { th.marked_cursor_text } else { th.marked_text });
                     }
                     let font = if selected { egui::FontId::new(font.size, font.family.clone()) } else { font.clone() };
                     let cy = r.center().y;
@@ -1846,7 +1880,7 @@ impl App {
 
         if is_active {
             let r = rect.shrink(0.5);
-            ui.painter().with_clip_rect(rect.expand(1.0)).rect_stroke(r, 2.0, Stroke::new(1.5, vis.selection.bg_fill), egui::StrokeKind::Inside);
+            ui.painter().with_clip_rect(rect.expand(1.0)).rect_stroke(r, 2.0, Stroke::new(1.5, c32(th.panel_border)), egui::StrokeKind::Inside);
         }
     }
 
@@ -2102,6 +2136,7 @@ impl App {
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::General, tr("Chung"));
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::Quick, tr("Thanh truy cập nhanh"));
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::OpenWith, tr("Mở bằng…"));
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Theme, tr("Màu sắc"));
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::Colors, tr("Màu theo đuôi file"));
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::Highlights, tr("File đã tô màu"));
                 });
@@ -2124,6 +2159,7 @@ impl App {
                             .changed();
                         changed |= ui.checkbox(&mut self.cfg.tree_follow, tr("Cây thư mục tự theo thư mục hiện tại")).changed();
                         if ui.checkbox(&mut self.cfg.dark_mode, tr("Giao diện tối")).changed() {
+                            self.cfg.theme = if self.cfg.dark_mode { config::Theme::dark() } else { config::Theme::light() };
                             apply_style(ctx, &self.cfg);
                             changed = true;
                         }
@@ -2235,6 +2271,57 @@ impl App {
                             });
                             changed = true;
                         }
+                    }
+                    SettingsTab::Theme => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tr("Mẫu có sẵn:"));
+                            for (name, f) in config::THEME_PRESETS {
+                                if ui.button(tr(name)).clicked() {
+                                    self.cfg.theme = f();
+                                    self.cfg.dark_mode = self.cfg.theme.dark_ui;
+                                    apply_style(ctx, &self.cfg);
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.separator();
+                        let th = &mut self.cfg.theme;
+                        egui::Grid::new("theme").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+                            let rows: [(&str, &mut Rgb, &str, &mut Rgb); 4] = [
+                                ("Nền danh sách", &mut th.list_bg, "Nền dòng xen kẽ", &mut th.alt_bg),
+                                ("Chữ (file)", &mut th.text, "Chữ (thư mục)", &mut th.dir_text),
+                                ("Thanh chọn (khung đang dùng)", &mut th.cursor_bg, "Chữ trên thanh chọn", &mut th.cursor_text),
+                                ("Khung thanh chọn (khung kia)", &mut th.cursor_inactive, "Viền khung đang dùng", &mut th.panel_border),
+                            ];
+                            for (a, ca, b, cb) in rows {
+                                ui.label(tr(a));
+                                changed |= ui.color_edit_button_srgb(ca).changed();
+                                ui.label(tr(b));
+                                changed |= ui.color_edit_button_srgb(cb).changed();
+                                ui.end_row();
+                            }
+                            let rows2: [(&str, &mut Rgb, &str, &mut Rgb); 4] = [
+                                ("Chữ mục đánh dấu", &mut th.marked_text, "Chữ mục đánh dấu trên thanh chọn", &mut th.marked_cursor_text),
+                                ("Nền tiêu đề cột", &mut th.header_bg, "Chữ tiêu đề cột", &mut th.header_text),
+                                ("Nền đường dẫn (đang dùng)", &mut th.path_active_bg, "Chữ đường dẫn (đang dùng)", &mut th.path_active_text),
+                                ("Nền đường dẫn (khung kia)", &mut th.path_inactive_bg, "Chữ đường dẫn (khung kia)", &mut th.path_inactive_text),
+                            ];
+                            for (a, ca, b, cb) in rows2 {
+                                ui.label(tr(a));
+                                changed |= ui.color_edit_button_srgb(ca).changed();
+                                ui.label(tr(b));
+                                changed |= ui.color_edit_button_srgb(cb).changed();
+                                ui.end_row();
+                            }
+                        });
+                        changed |= ui.checkbox(&mut th.alt_rows, tr("Tô màu dòng xen kẽ")).changed();
+                        if ui.checkbox(&mut th.dark_ui, tr("Menu và nút kiểu tối")).changed() {
+                            self.cfg.dark_mode = self.cfg.theme.dark_ui;
+                            apply_style(ctx, &self.cfg);
+                            changed = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.weak(tr("Màu chữ theo đuôi file (tab bên cạnh) và màu đánh dấu file được ưu tiên hơn màu chữ ở đây."));
                     }
                     SettingsTab::Colors => {
                         ui.weak(tr("Tô màu chữ theo loại file trong danh sách."));
@@ -2705,6 +2792,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Alt+Enter", "Thuộc tính (Properties)"),
     ("Ctrl+Q", "Bật/tắt khung xem trước"),
     ("F9", "Bật/tắt cây thư mục"),
+    ("Ctrl+Shift+T", "Mở lại tab vừa đóng"),
     ("Shift+F10", "Menu chuột phải của Windows"),
     ("Kéo file ra Explorer / Desktop / ứng dụng khác", "Sao chép, di chuyển hoặc đính kèm file"),
     ("Kéo file vào nút ứng dụng / khung kia", "Mở bằng ứng dụng, hoặc sao chép (Shift: di chuyển)"),

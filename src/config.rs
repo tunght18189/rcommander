@@ -57,7 +57,173 @@ pub struct TabSave {
     pub color: Option<Rgb>,
     #[serde(default)]
     pub locked: bool,
+    #[serde(default)]
+    pub sort: Option<crate::panel::SortKey>,
+    #[serde(default)]
+    pub sort_desc: bool,
+    /// Tên mục đang đặt con trỏ
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub history: Vec<String>,
 }
+
+/// Bảng màu của danh sách file (giống "Colors" của Double Commander / Directory Opus)
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct Theme {
+    pub list_bg: Rgb,
+    pub alt_rows: bool,
+    pub alt_bg: Rgb,
+    pub text: Rgb,
+    pub dir_text: Rgb,
+    pub cursor_bg: Rgb,
+    pub cursor_text: Rgb,
+    pub cursor_inactive: Rgb,
+    pub marked_text: Rgb,
+    pub marked_cursor_text: Rgb,
+    pub header_bg: Rgb,
+    pub header_text: Rgb,
+    pub path_active_bg: Rgb,
+    pub path_active_text: Rgb,
+    pub path_inactive_bg: Rgb,
+    pub path_inactive_text: Rgb,
+    pub panel_border: Rgb,
+    /// Giao diện chung (menu, nút…) dùng kiểu tối
+    pub dark_ui: bool,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::light()
+    }
+}
+
+impl Theme {
+    pub fn light() -> Self {
+        Self {
+            list_bg: [252, 252, 252],
+            alt_rows: true,
+            alt_bg: [244, 244, 244],
+            text: [40, 40, 40],
+            dir_text: [40, 40, 40],
+            cursor_bg: [144, 209, 255],
+            cursor_text: [0, 40, 80],
+            cursor_inactive: [120, 170, 220],
+            marked_text: [220, 40, 40],
+            marked_cursor_text: [170, 0, 0],
+            header_bg: [232, 232, 232],
+            header_text: [30, 30, 30],
+            path_active_bg: [144, 209, 255],
+            path_active_text: [0, 40, 80],
+            path_inactive_bg: [230, 230, 230],
+            path_inactive_text: [60, 60, 60],
+            panel_border: [120, 180, 230],
+            dark_ui: false,
+        }
+    }
+
+    pub fn dark() -> Self {
+        Self {
+            list_bg: [28, 28, 30],
+            alt_rows: true,
+            alt_bg: [34, 34, 37],
+            text: [215, 215, 215],
+            dir_text: [235, 235, 235],
+            cursor_bg: [0, 92, 140],
+            cursor_text: [255, 255, 255],
+            cursor_inactive: [70, 110, 150],
+            marked_text: [255, 110, 110],
+            marked_cursor_text: [255, 225, 120],
+            header_bg: [45, 45, 48],
+            header_text: [230, 230, 230],
+            path_active_bg: [0, 92, 140],
+            path_active_text: [255, 255, 255],
+            path_inactive_bg: [45, 45, 48],
+            path_inactive_text: [200, 200, 200],
+            panel_border: [0, 120, 180],
+            dark_ui: true,
+        }
+    }
+
+    pub fn double_commander() -> Self {
+        Self {
+            list_bg: [255, 255, 255],
+            alt_rows: false,
+            alt_bg: [245, 245, 245],
+            text: [0, 0, 0],
+            dir_text: [0, 0, 0],
+            cursor_bg: [0, 120, 215],
+            cursor_text: [255, 255, 255],
+            cursor_inactive: [150, 150, 150],
+            marked_text: [255, 0, 0],
+            marked_cursor_text: [255, 230, 120],
+            header_bg: [240, 240, 240],
+            header_text: [0, 0, 0],
+            path_active_bg: [0, 120, 215],
+            path_active_text: [255, 255, 255],
+            path_inactive_bg: [215, 215, 215],
+            path_inactive_text: [0, 0, 0],
+            panel_border: [0, 120, 215],
+            dark_ui: false,
+        }
+    }
+
+    pub fn opus() -> Self {
+        Self {
+            list_bg: [255, 255, 255],
+            alt_rows: true,
+            alt_bg: [247, 249, 252],
+            text: [30, 30, 30],
+            dir_text: [30, 30, 30],
+            cursor_bg: [204, 232, 255],
+            cursor_text: [0, 0, 0],
+            cursor_inactive: [217, 217, 217],
+            marked_text: [0, 102, 204],
+            marked_cursor_text: [0, 70, 160],
+            header_bg: [250, 250, 250],
+            header_text: [70, 70, 70],
+            path_active_bg: [229, 243, 255],
+            path_active_text: [0, 0, 0],
+            path_inactive_bg: [242, 242, 242],
+            path_inactive_text: [90, 90, 90],
+            panel_border: [153, 209, 255],
+            dark_ui: false,
+        }
+    }
+
+    pub fn norton() -> Self {
+        Self {
+            list_bg: [0, 0, 128],
+            alt_rows: false,
+            alt_bg: [0, 0, 140],
+            text: [0, 255, 255],
+            dir_text: [255, 255, 255],
+            cursor_bg: [0, 128, 128],
+            cursor_text: [0, 0, 0],
+            cursor_inactive: [0, 160, 160],
+            marked_text: [255, 255, 0],
+            marked_cursor_text: [255, 255, 0],
+            header_bg: [0, 0, 170],
+            header_text: [255, 255, 0],
+            path_active_bg: [0, 128, 128],
+            path_active_text: [0, 0, 0],
+            path_inactive_bg: [0, 0, 170],
+            path_inactive_text: [0, 255, 255],
+            panel_border: [0, 255, 255],
+            dark_ui: true,
+        }
+    }
+}
+
+/// Các bảng màu có sẵn
+pub const THEME_PRESETS: [(&str, fn() -> Theme); 5] = [
+    ("Sáng", Theme::light),
+    ("Tối", Theme::dark),
+    ("Double Commander", Theme::double_commander),
+    ("Directory Opus", Theme::opus),
+    ("Norton / Far", Theme::norton),
+];
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -95,6 +261,9 @@ pub struct Config {
     pub confirm_drop: bool,
     /// Hiện tên thư mục trong dấu [ ] (kiểu Double Commander)
     pub dir_brackets: bool,
+    pub theme: Theme,
+    /// Các tab vừa đóng (để mở lại bằng Ctrl+Shift+T)
+    pub closed_tabs: Vec<TabSave>,
 }
 
 impl Default for Config {
@@ -205,6 +374,8 @@ impl Default for Config {
             native_menu: true,
             confirm_drop: false,
             dir_brackets: true,
+            theme: Theme::light(),
+            closed_tabs: Vec::new(),
         }
     }
 }

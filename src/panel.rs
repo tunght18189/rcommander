@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Instant, SystemTime};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SortKey {
     Name,
     Ext,
@@ -84,6 +84,22 @@ impl Tab {
         t.color = s.color;
         t.title = s.title.clone();
         t.locked = s.locked;
+        if let Some(k) = s.sort {
+            t.sort = k;
+        }
+        t.sort_desc = s.sort_desc;
+        t.focus_after_load = s.cursor.clone();
+        if !s.history.is_empty() {
+            t.history = s.history.iter().map(PathBuf::from).collect();
+            t.hist_pos = t
+                .history
+                .iter()
+                .rposition(|h| path_key(h) == path_key(&t.path))
+                .unwrap_or_else(|| {
+                    t.history.push(t.path.clone());
+                    t.history.len() - 1
+                });
+        }
         t
     }
 
@@ -93,6 +109,13 @@ impl Tab {
             title: self.title.clone(),
             color: self.color,
             locked: self.locked,
+            sort: Some(self.sort),
+            sort_desc: self.sort_desc,
+            cursor: self.current().filter(|e| !e.is_parent).map(|e| e.name.clone()).or_else(|| self.focus_after_load.clone()),
+            history: {
+                let start = self.history.len().saturating_sub(30);
+                self.history[start..].iter().map(|p| p.to_string_lossy().into_owned()).collect()
+            },
         }
     }
 

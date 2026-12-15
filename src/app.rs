@@ -612,9 +612,8 @@ impl App {
                     return;
                 }
                 let tab = self.panels[p].tab();
-                if let Some(parent) = tab.path.parent() {
+                if let Some(parent) = fsutil::parent_dir(&tab.path) {
                     let name = fsutil::file_name(&tab.path);
-                    let parent = parent.to_path_buf();
                     self.navigate(p, parent, Some(name), ctx);
                 }
             }
@@ -1618,7 +1617,10 @@ impl App {
             roots.push(h);
         }
         roots.extend(self.drives.iter().cloned());
-        let cur_root = fsutil::drive_root(&cur);
+        let cur_root = match fsutil::unc_parts(&cur) {
+            Some((server, _, _)) => PathBuf::from(format!("\\\\{server}")),
+            None => fsutil::drive_root(&cur),
+        };
         if fsutil::is_network(&cur) && !roots.iter().any(|r| path_key(r) == path_key(&cur_root)) {
             roots.push(cur_root);
         }
@@ -1923,15 +1925,7 @@ impl App {
                         ui.add_space(4.0);
                     }
                     let font = egui::TextStyle::Body.resolve(ui.style());
-                    let mut segs: Vec<(String, PathBuf)> = tab
-                        .path
-                        .ancestors()
-                        .map(|a| {
-                            let n = a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| a.display().to_string());
-                            (n, a.to_path_buf())
-                        })
-                        .collect();
-                    segs.reverse();
+                    let segs: Vec<(String, PathBuf)> = breadcrumb_segments(&tab.path);
                     // bỏ bớt các đoạn đầu nếu quá dài
                     let sep_w = 18.0;
                     let width = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x) + 8.0 + sep_w;
@@ -3711,4 +3705,30 @@ fn flat_style(ui: &mut egui::Ui) {
     // nút bật/tắt đang bật (Cây, Xem trước): nền nhạt + viền, chữ thường
     st.visuals.selection.bg_fill = sel.gamma_multiply(0.45);
     st.visuals.selection.stroke.color = text;
+}
+
+/// Các đoạn của thanh địa chỉ. Với ổ mạng: \\server › share › thư mục…
+fn breadcrumb_segments(path: &Path) -> Vec<(String, PathBuf)> {
+    if let Some((server, share, rest)) = fsutil::unc_parts(path) {
+        let mut v = vec![(format!("\\\\{server}"), PathBuf::from(format!("\\\\{server}")))];
+        if let Some(sh) = share {
+            let mut cur = format!("\\\\{server}\\{sh}");
+            v.push((sh.clone(), PathBuf::from(format!("{cur}\\"))));
+            for r in rest {
+                cur.push('\\');
+                cur.push_str(&r);
+                v.push((r, PathBuf::from(&cur)));
+            }
+        }
+        return v;
+    }
+    let mut segs: Vec<(String, PathBuf)> = path
+        .ancestors()
+        .map(|a| {
+            let n = a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| a.display().to_string());
+            (n, a.to_path_buf())
+        })
+        .collect();
+    segs.reverse();
+    segs
 }

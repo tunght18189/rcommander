@@ -104,6 +104,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Bấm vào chỗ trống** bên dưới danh sách để lên thư mục cha, giống Double Commander. Chọn Bấm đúp (mặc định), Bấm một lần hoặc Tắt trong Cài đặt › Chung.
 - Space trên thư mục để tính dung lượng.
 - Danh sách tự làm mới khi thư mục thay đổi. Đọc ổ mạng `\\server\share` ở luồng nền nên không làm treo giao diện.
+- **Ổ mạng / NAS**: gõ `\\192.168.33.2` (chỉ tên máy chủ) để xem danh sách thư mục chia sẻ, giống Explorer. Từ một thư mục chia sẻ, nhấn `..` / Backspace hoặc bấm đoạn `\\192.168.33.2` trên thanh địa chỉ để quay lại danh sách đó.
 
 Xem toàn bộ phím tắt trong menu **Trợ giúp › Phím tắt**.
 

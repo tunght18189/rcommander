@@ -43,6 +43,44 @@ pub fn path_key(p: &Path) -> String {
     if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
 }
 
+/// Tách đường dẫn mạng UNC: \\server\share\a\b -> (server, Some(share), [a, b])
+pub fn unc_parts(p: &Path) -> Option<(String, Option<String>, Vec<String>)> {
+    let s = p.to_string_lossy();
+    let rest = s.strip_prefix("\\\\").or_else(|| s.strip_prefix("//"))?;
+    let mut it = rest.split(['\\', '/']).filter(|x| !x.is_empty());
+    let server = it.next()?.to_string();
+    let share = it.next().map(|x| x.to_string());
+    Some((server, share, it.map(|x| x.to_string()).collect()))
+}
+
+/// Đường dẫn chỉ có tên máy chủ (\\192.168.33.2) – không phải thư mục, cần liệt kê các thư mục chia sẻ
+pub fn unc_server(p: &Path) -> Option<String> {
+    match unc_parts(p) {
+        Some((server, None, _)) => Some(server),
+        _ => None,
+    }
+}
+
+/// Thư mục cha, kể cả với ổ mạng: \\server\share -> \\server
+pub fn parent_dir(p: &Path) -> Option<PathBuf> {
+    if let Some((server, share, mut rest)) = unc_parts(p) {
+        let share = share?; // \\server: không có cha
+        if rest.pop().is_none() {
+            return Some(PathBuf::from(format!("\\\\{server}")));
+        }
+        let mut s = format!("\\\\{server}\\{share}");
+        if rest.is_empty() {
+            s.push('\\');
+        }
+        for r in rest {
+            s.push('\\');
+            s.push_str(&r);
+        }
+        return Some(PathBuf::from(s));
+    }
+    p.parent().map(|x| x.to_path_buf())
+}
+
 pub fn is_network(p: &Path) -> bool {
     let s = p.to_string_lossy();
     s.starts_with("\\\\") || s.starts_with("//")
@@ -69,8 +107,12 @@ fn is_hidden(name: &str, _md: &fs::Metadata) -> bool {
 }
 
 pub fn list_dir(path: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
+    // \\server: liệt kê các thư mục chia sẻ (giống Explorer)
+    if let Some(server) = unc_server(path) {
+        return list_shares(&server, show_hidden);
+    }
     let mut out = Vec::new();
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = parent_dir(path) {
         out.push(Entry {
             name: "..".into(),
             path: parent.to_path_buf(),
@@ -110,8 +152,63 @@ pub fn list_dir(path: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     Ok(out)
 }
 
+/// Các thư mục chia sẻ của một máy chủ mạng (NAS, máy tính khác trong mạng LAN)
+#[cfg(windows)]
+pub fn list_shares(server: &str, show_hidden: bool) -> io::Result<Vec<Entry>> {
+    use windows_sys::Win32::NetworkManagement::NetManagement::{MAX_PREFERRED_LENGTH, NetApiBufferFree};
+    use windows_sys::Win32::Storage::FileSystem::{NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE, STYPE_SPECIAL};
+    let w: Vec<u16> = format!("\\\\{server}").encode_utf16().chain(Some(0)).collect();
+    let mut buf: *mut u8 = std::ptr::null_mut();
+    let mut read = 0u32;
+    let mut total = 0u32;
+    let r = unsafe { NetShareEnum(w.as_ptr(), 1, &mut buf, MAX_PREFERRED_LENGTH, &mut read, &mut total, std::ptr::null_mut()) };
+    if r != 0 {
+        return Err(io::Error::from_raw_os_error(r as i32));
+    }
+    let mut out = Vec::new();
+    if !buf.is_null() {
+        let items = unsafe { std::slice::from_raw_parts(buf as *const SHARE_INFO_1, read as usize) };
+        for it in items {
+            if it.shi1_type & 0xFF != STYPE_DISKTREE {
+                continue; // bỏ máy in, IPC$…
+            }
+            let name = unsafe {
+                let mut n = 0;
+                while *it.shi1_netname.add(n) != 0 {
+                    n += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(it.shi1_netname, n))
+            };
+            let hidden = it.shi1_type & STYPE_SPECIAL != 0 || name.ends_with('$');
+            if hidden && !show_hidden {
+                continue;
+            }
+            out.push(Entry {
+                path: PathBuf::from(format!("\\\\{server}\\{name}")),
+                name,
+                is_dir: true,
+                is_parent: false,
+                size: 0,
+                modified: None,
+                ext: String::new(),
+                hidden,
+            });
+        }
+        unsafe { NetApiBufferFree(buf as *const _) };
+    }
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+pub fn list_shares(_server: &str, _show_hidden: bool) -> io::Result<Vec<Entry>> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "chỉ hỗ trợ trên Windows"))
+}
+
 /// Danh sách thư mục con (cho cây thư mục)
 pub fn list_subdirs(path: &Path, show_hidden: bool) -> Vec<PathBuf> {
+    if unc_server(path).is_some() {
+        return list_shares(&unc_server(path).unwrap(), show_hidden).map(|v| v.into_iter().map(|e| e.path).collect()).unwrap_or_default();
+    }
     let mut v: Vec<PathBuf> = match fs::read_dir(path) {
         Ok(rd) => rd
             .filter_map(|e| e.ok())
@@ -553,4 +650,22 @@ fn copy_file(job: &Job, s: &Path, t: &Path, ctx: &egui::Context) -> io::Result<(
     }
     w.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unc_paths() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(unc_server(&p(r"\\192.168.33.2")), Some("192.168.33.2".into()));
+        assert_eq!(unc_server(&p(r"\\192.168.33.2\")), Some("192.168.33.2".into()));
+        assert_eq!(unc_server(&p(r"\\192.168.33.2\Docs")), None);
+        assert_eq!(parent_dir(&p(r"\\192.168.33.2\0303-Intl_Trading_Docs")), Some(p(r"\\192.168.33.2")));
+        assert_eq!(parent_dir(&p(r"\\192.168.33.2\0303-Intl_Trading_Docs\")), Some(p(r"\\192.168.33.2")));
+        assert_eq!(parent_dir(&p(r"\\nas\Docs\GKF")), Some(p(r"\\nas\Docs\")));
+        assert_eq!(parent_dir(&p(r"\\nas\Docs\GKF\2026")), Some(p(r"\\nas\Docs\GKF")));
+        assert_eq!(parent_dir(&p(r"\\nas")), None);
+    }
 }

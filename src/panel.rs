@@ -179,6 +179,10 @@ impl Tab {
         {
             return t.clone();
         }
+        // ổ mạng: \\server -> "server", \\server\share -> "share"
+        if let Some((server, share, rest)) = fsutil::unc_parts(&self.path) {
+            return rest.last().cloned().or(share).unwrap_or(server);
+        }
         let n = fsutil::file_name(&self.path);
         if n.is_empty() { self.path.to_string_lossy().into_owned() } else { n }
     }
@@ -323,7 +327,7 @@ impl Tab {
             }
             Err(e) => {
                 self.entries.clear();
-                if let Some(p) = self.path.parent() {
+                if let Some(p) = fsutil::parent_dir(&self.path) {
                     self.entries.push(Entry {
                         name: "..".into(),
                         path: p.to_path_buf(),
@@ -558,6 +562,32 @@ impl Tab {
 pub const ROW_H_HINT: f32 = 20.0;
 
 pub fn normalize(p: &Path) -> PathBuf {
+    // đường dẫn mạng: giữ dạng \\server hoặc \\server\share\...
+    if let Some((server, share, rest)) = fsutil::unc_parts(p) {
+        let mut s = format!("\\\\{server}");
+        if let Some(sh) = share {
+            s.push('\\');
+            s.push_str(&sh);
+            let mut parts: Vec<String> = Vec::new();
+            for r in rest {
+                match r.as_str() {
+                    "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    _ => parts.push(r),
+                }
+            }
+            if parts.is_empty() {
+                s.push('\\');
+            }
+            for r in parts {
+                s.push('\\');
+                s.push_str(&r);
+            }
+        }
+        return PathBuf::from(s);
+    }
     let s = p.to_string_lossy();
     // "C:" -> "C:\"
     if cfg!(windows) && s.len() == 2 && s.ends_with(':') {

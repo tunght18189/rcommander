@@ -318,6 +318,7 @@ const EN: &[(&str, &str)] = &[
     ("Không hỏi lại khi kéo thả (chỉ hỏi khi có file trùng)", "Don't ask again for drag & drop (only ask when files already exist)"),
     ("Trong: {}", "In: {}"),
     ("Hỏi xác nhận khi kéo thả file (tắt: chỉ hỏi khi có file trùng)", "Confirm drag & drop copy/move (off: only ask when files already exist)"),
+    ("Tên thư mục trong dấu [ ]", "Folder names in [ ] brackets"),
 ];
 
 #[cfg(test)]

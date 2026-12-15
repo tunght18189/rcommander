@@ -1081,6 +1081,9 @@ impl App {
                 if ui.checkbox(&mut self.cfg.show_icons, tr("Icon file theo Windows")).changed() {
                     acts.push(Action::Dirty);
                 }
+                if ui.checkbox(&mut self.cfg.dir_brackets, tr("Tên thư mục trong dấu [ ]")).changed() {
+                    acts.push(Action::Dirty);
+                }
                 if ui.checkbox(&mut self.cfg.tree_follow, tr("Cây tự theo thư mục hiện tại")).changed() {
                     acts.push(Action::Dirty);
                 }
@@ -1692,6 +1695,7 @@ impl App {
         let drag_keys: HashSet<String> = self.drag.as_ref().map(|d| d.files.iter().map(|f| path_key(f)).collect()).unwrap_or_default();
         let mut drop_row: Option<PathBuf> = None;
         let native_menu = cfg.native_menu && cfg!(windows);
+        let brackets = cfg.dir_brackets;
         let mut cursor_rect = Rect::NOTHING;
         let out = {
             let tab_ref: &Tab = tab;
@@ -1752,12 +1756,18 @@ impl App {
                         paint_file(painter, Pos2::new(x + 7.0, cy));
                     }
                     x += 20.0;
-                    let name = if e.is_dir && !e.is_parent { format!("[{}]", e.name) } else { e.stem().to_string() };
+                    let name = if e.is_dir && !e.is_parent && brackets {
+                        format!("[{}]", e.name)
+                    } else if e.is_dir {
+                        e.name.clone()
+                    } else {
+                        e.stem().to_string()
+                    };
                     let name_rect = Rect::from_min_max(Pos2::new(x, r.min.y), Pos2::new(r.min.x + name_w - 4.0, r.max.y));
-                    painter.with_clip_rect(name_rect).text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, name, font.clone(), col);
+                    painter.with_clip_rect(name_rect).text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, name.clone(), font.clone(), col);
                     if selected {
                         // chữ đậm giả cho mục được chọn
-                        painter.with_clip_rect(name_rect).text(Pos2::new(x + 0.6, cy), egui::Align2::LEFT_CENTER, if e.is_dir { format!("[{}]", e.name) } else { e.stem().to_string() }, font.clone(), col);
+                        painter.with_clip_rect(name_rect).text(Pos2::new(x + 0.6, cy), egui::Align2::LEFT_CENTER, name.clone(), font.clone(), col);
                     }
                     let mut cx = r.min.x + name_w;
                     let ext_rect = Rect::from_min_size(Pos2::new(cx, r.min.y), Vec2::new(ext_w, row_h));
@@ -2108,6 +2118,7 @@ impl App {
                             .checkbox(&mut self.cfg.shell_preview, tr("Dùng trình xem trước của Windows cho PDF, Word, Excel… (giống Explorer)"))
                             .changed();
                         changed |= ui.checkbox(&mut self.cfg.show_icons, tr("Icon file theo Windows")).changed();
+                        changed |= ui.checkbox(&mut self.cfg.dir_brackets, tr("Tên thư mục trong dấu [ ]")).changed();
                         changed |= ui
                             .checkbox(&mut self.cfg.native_menu, tr("Chuột phải hiện menu của Windows (Shift+chuột phải: thêm lệnh mở rộng)"))
                             .changed();

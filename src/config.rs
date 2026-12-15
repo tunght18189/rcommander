@@ -93,6 +93,8 @@ pub struct Config {
     pub native_menu: bool,
     /// Hỏi xác nhận trước khi sao chép/di chuyển bằng kéo thả (mặc định: không hỏi, chỉ hỏi khi trùng file)
     pub confirm_drop: bool,
+    /// Hiện tên thư mục trong dấu [ ] (kiểu Double Commander)
+    pub dir_brackets: bool,
 }
 
 impl Default for Config {
@@ -202,6 +204,7 @@ impl Default for Config {
             show_icons: true,
             native_menu: true,
             confirm_drop: false,
+            dir_brackets: true,
         }
     }
 }

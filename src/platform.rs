@@ -84,6 +84,22 @@ pub fn resolve_program(prog: &str) -> PathBuf {
     p
 }
 
+/// Nút ứng dụng có mở các file đang chọn không (tham số có %s hoặc %f)
+pub fn opens_files(args: &str) -> bool {
+    args.contains("%s") || args.contains("%f")
+}
+
+/// Bỏ các tham số file (%s, %f) – để chỉ chạy ứng dụng
+pub fn strip_file_args(args: &str) -> String {
+    args.replace("\"%f\"", "").replace("%s", "").replace("%f", "").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Bật/tắt chế độ mở file đang chọn, giữ nguyên các tham số khác
+pub fn set_open_files(args: &str, on: bool) -> String {
+    let base = strip_file_args(args);
+    if on { format!("{base} %s").trim().to_string() } else { base }
+}
+
 /// Thay %f (file dưới con trỏ), %s (các file đánh dấu), %d (thư mục hiện tại)
 pub fn expand_args(args: &str, cur: Option<&Path>, sel: &[PathBuf], dir: &Path) -> String {
     let f = cur.map(|p| p.display().to_string()).unwrap_or_default();

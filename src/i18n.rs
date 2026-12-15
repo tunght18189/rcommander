@@ -351,6 +351,12 @@ const EN: &[(&str, &str)] = &[
     ("Màu gần đây", "Recent colors"),
     ("Bảng màu Windows…", "Windows color dialog…"),
     ("Mặc định Windows", "Windows default"),
+    ("Bấm: mở các file đang chọn bằng ứng dụng này (không chọn file thì chỉ chạy ứng dụng).", "Click: open the selected files with this app (no file selected: just run the app)."),
+    ("Bấm: chỉ chạy ứng dụng.", "Click: just run the app."),
+    ("Kéo file thả vào nút để mở bằng ứng dụng này. Chuột phải để đổi chế độ.", "Drop files onto the button to open them with this app. Right-click to change the mode."),
+    ("Khi bấm nút:", "When clicked:"),
+    ("Mở file đang chọn bằng ứng dụng này", "Open the selected files with this app"),
+    ("Chỉ chạy ứng dụng", "Just run the app"),
 ];
 
 #[cfg(test)]

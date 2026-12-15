@@ -65,7 +65,10 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 **Truy cập nhanh**
 - **Kéo thả file .exe, shortcut (.lnk) hoặc thư mục từ Explorer lên thanh công cụ** để thêm nút, giống Double Commander. Cũng có thể dùng nút **＋**.
 - **Chọn file rồi bấm nút ứng dụng**: các file đang chọn được mở bằng ứng dụng đó. Bạn cũng có thể **kéo file từ khung thả vào nút ứng dụng**.
-  Có thể tắt tính năng này cho từng nút: Cài đặt › Thanh truy cập nhanh › bỏ tích "Mở file đang chọn".
+  Mỗi nút ứng dụng có 2 chế độ, đổi bằng **chuột phải vào nút › Khi bấm nút**:
+  - **Mở file đang chọn bằng ứng dụng này** (mặc định): chọn file Word, Excel, PDF… rồi bấm nút là file mở bằng ứng dụng đó. Nếu đang chọn thư mục hoặc chưa chọn file nào, ứng dụng chỉ chạy như bình thường.
+  - **Chỉ chạy ứng dụng**: bấm nút là chạy ứng dụng, không mở kèm file nào.
+  Cũng đổi được trong Cài đặt › Thanh truy cập nhanh, cột "Mở file đang chọn". Kéo file thả vào nút luôn mở file bằng ứng dụng đó, ở cả hai chế độ.
 - Tham số nâng cao: `%s` là các file đang chọn, `%f` là file dưới con trỏ, `%d` là thư mục hiện tại.
 - Menu **Mở bằng…** khi chuột phải vào file, có thể lọc theo đuôi file.
 - **Yêu thích**: Ctrl+D để thêm, nút ★ trên mỗi khung để mở nhanh.

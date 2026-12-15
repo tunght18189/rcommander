@@ -73,6 +73,7 @@ enum Action {
     DropOnToolbar(Vec<PathBuf>),
     NativeMenu { p: usize, keyboard: bool },
     ReopenTab,
+    QuickSetMode(usize, bool),
 }
 
 /// Đang kéo file từ một khung
@@ -736,7 +737,20 @@ impl App {
                         let p = self.active;
                         self.navigate(p, PathBuf::from(&q.path), None, ctx);
                     }
-                    QuickKind::App => self.run_app(&q.path, &q.args),
+                    QuickKind::App => {
+                        // chỉ mở file (không mở thư mục); không có file nào thì chạy ứng dụng như bình thường
+                        let tab = self.tab();
+                        let files: Vec<PathBuf> = tab.targets().into_iter().filter(|p| !p.is_dir()).collect();
+                        let dir = tab.path.clone();
+                        let args = if platform::opens_files(&q.args) && !files.is_empty() { q.args.clone() } else { platform::strip_file_args(&q.args) };
+                        self.launch_with(&q.path, &args, files.first().map(|p| p.as_path()), &files, &dir);
+                    }
+                }
+            }
+            Action::QuickSetMode(i, on) => {
+                if let Some(q) = self.cfg.quick_items.get_mut(i) {
+                    q.args = platform::set_open_files(&q.args, on);
+                    self.dirty = true;
                 }
             }
             Action::QuickRemove(i) => {
@@ -1208,7 +1222,12 @@ impl App {
                     )),
                 };
                 let r = ui.add(btn).on_hover_text(if q.kind == QuickKind::App {
-                    format!("{} {}\n{}", q.path, q.args, tr("Bấm: mở các file đang chọn bằng ứng dụng này. Có thể kéo file thả vào nút."))
+                    let mode = if platform::opens_files(&q.args) {
+                        tr("Bấm: mở các file đang chọn bằng ứng dụng này (không chọn file thì chỉ chạy ứng dụng).")
+                    } else {
+                        tr("Bấm: chỉ chạy ứng dụng.")
+                    };
+                    format!("{} {}\n{}\n{}", q.path, q.args, mode, tr("Kéo file thả vào nút để mở bằng ứng dụng này. Chuột phải để đổi chế độ."))
                 } else {
                     q.path.clone()
                 });
@@ -1222,6 +1241,19 @@ impl App {
                     acts.push(Action::Quick(i));
                 }
                 r.context_menu(|ui| {
+                    if q.kind == QuickKind::App {
+                        let on = platform::opens_files(&q.args);
+                        ui.label(RichText::new(tr("Khi bấm nút:")).strong());
+                        if ui.radio(on, tr("Mở file đang chọn bằng ứng dụng này")).clicked() {
+                            acts.push(Action::QuickSetMode(i, true));
+                            ui.close();
+                        }
+                        if ui.radio(!on, tr("Chỉ chạy ứng dụng")).clicked() {
+                            acts.push(Action::QuickSetMode(i, false));
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
                     if ui.button(tr("◀ Sang trái")).clicked() && i > 0 {
                         acts.push(Action::QuickMove(i, -1));
                     }
@@ -3059,7 +3091,7 @@ fn quick_editor(ui: &mut egui::Ui, items: &mut Vec<QuickItem>, id: &str, show_ki
                         .on_hover_text(tr("Bấm nút sẽ mở các file đang chọn bằng ứng dụng này"))
                         .changed()
                     {
-                        q.args = if open_sel { "%s".into() } else { q.args.replace("%s", "").replace("\"%f\"", "").replace("%f", "").trim().to_string() };
+                        q.args = platform::set_open_files(&q.args, open_sel);
                         changed = true;
                     }
                     changed |= ui.add(egui::TextEdit::singleline(&mut q.args).desired_width(80.0)).changed();

@@ -9,6 +9,7 @@ mod i18n;
 mod panel;
 mod platform;
 mod preview;
+mod themeui;
 mod winshell;
 
 fn main() -> eframe::Result {

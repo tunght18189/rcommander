@@ -52,11 +52,15 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Ghi nhớ trạng thái tab**: khi mở lại chương trình, mỗi tab giữ nguyên thư mục, cách sắp xếp (tên / đuôi / kích thước / ngày, tăng hay giảm), file đang chọn, lịch sử Lùi/Tiến, màu, tên và trạng thái khóa.
 - **Mở lại tab vừa đóng**: Ctrl+Shift+T, nhớ 20 tab gần nhất.
 
-**Màu sắc** (Cấu hình › Cài đặt › Màu sắc)
-- Mẫu có sẵn: **Windows (màu hệ thống)** (lấy màu chữ, nền và thanh chọn đang cài trong Windows), Sáng, Tối, Double Commander, Directory Opus, Norton / Far.
-- **Bảng chọn màu**: bấm vào ô màu để mở lưới 48 màu cơ bản, màu gần đây, mã hex, bánh xe màu, **hộp thoại chọn màu của Windows** và nút **Mặc định Windows** cho từng màu.
-- Tắt được màu chữ theo đuôi file (Cài đặt › Màu theo đuôi file) để mọi file dùng màu chữ mặc định.
-- Chỉnh từng màu: nền danh sách, dòng xen kẽ, chữ file, chữ thư mục, **thanh chọn** (khung đang dùng) và chữ trên thanh chọn, khung thanh chọn ở khung kia, chữ mục đánh dấu, tiêu đề cột, thanh đường dẫn, viền khung đang dùng. Menu và nút kiểu tối.
+**Màu sắc** (Cấu hình › Cài đặt › Màu sắc), giống trang "Colors › File panels" của Double Commander
+- Mỗi màu chọn từ danh sách gồm **màu hệ thống Windows** (Window Text, Window, Highlight, Button Face, Inactive Caption…) và các màu cơ bản (Red, Maroon, Navy, Orange…), hoặc bấm ô màu bên cạnh để chọn màu tùy ý (bảng màu, hex, bánh xe màu, hộp thoại màu của Windows).
+  Màu gắn với màu hệ thống sẽ tự đổi theo cài đặt Windows.
+- Các màu: chữ, chữ thư mục, nền, nền 2 (dòng xen kẽ), màu đánh dấu, màu đánh dấu trên thanh chọn, màu thanh chọn, chữ trên thanh chọn,
+  thanh chọn và màu đánh dấu ở khung không dùng, viền thanh chọn, tiêu đề cột, viền khung đang dùng, thanh đường dẫn (khung đang dùng / khung kia).
+- Tùy chọn: đảo màu mục đánh dấu (Use Inverted Selection), tô thanh chọn ở khung không dùng (Use Inactive Sel Color), thanh chọn dạng khung viền (Use Frame Cursor),
+  giữ màu theo đuôi file trên thanh chọn (Allow Overcolor), độ sáng khung không dùng, nút **Về mặc định Double Commander**.
+- **Xem trước trực tiếp** hai khung (đang dùng / không dùng) ngay trong trang cài đặt: bấm để di chuyển thanh chọn, Ctrl+bấm để đánh dấu.
+- Mẫu có sẵn: Windows (màu hệ thống), Sáng, Tối, Double Commander, Directory Opus, Norton / Far.
 
 **Tô màu (highlight)**
 - **Tô màu nền file/thư mục**: chuột phải › Tô màu đánh dấu, hoặc phím Ctrl+1 … Ctrl+8. Ctrl+0 để bỏ.

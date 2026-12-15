@@ -385,6 +385,32 @@ const EN: &[(&str, &str)] = &[
     ("Trong kết quả tìm kiếm: tới thư mục chứa file", "In search results: go to containing folder"),
     ("Bấm chuột (không giữ Ctrl/Shift) vào file khác thì bỏ chọn các file đang đánh dấu", "Clicking another file (without Ctrl/Shift) clears the marked files"),
     ("Màu", "Color"),
+    ("Màu hệ thống Windows", "Windows system colors"),
+    ("Viền thanh chọn", "Cursor border"),
+    ("Đảo màu mục đánh dấu", "Use inverted selection"),
+    ("Mục đánh dấu được tô nền bằng màu đánh dấu", "Marked items are filled with the mark color"),
+    ("Tô thanh chọn ở khung không dùng", "Use inactive selection color"),
+    ("Thanh chọn dạng khung viền", "Use frame cursor"),
+    ("Giữ màu theo đuôi file trên thanh chọn", "Allow overcolor (keep file type colors on the cursor)"),
+    ("Độ sáng khung không dùng:", "Brightness of inactive panel:"),
+    ("Thanh đường dẫn", "Current path"),
+    ("Về mặc định Double Commander", "Reset to DC default"),
+    ("Xem trước: bấm để di chuyển thanh chọn, Ctrl+bấm để đánh dấu.", "Preview: click to move the cursor, Ctrl+click to mark."),
+    ("Màu chữ:", "Text color:"),
+    ("Màu chữ thư mục:", "Folder text color:"),
+    ("Nền:", "Background:"),
+    ("Nền 2 (dòng xen kẽ):", "Background 2 (alternate rows):"),
+    ("Màu đánh dấu:", "Mark color:"),
+    ("Màu đánh dấu trên thanh chọn:", "Mark color on cursor:"),
+    ("Màu thanh chọn:", "Cursor color:"),
+    ("Chữ trên thanh chọn:", "Cursor text:"),
+    ("Thanh chọn khung không dùng:", "Inactive cursor color:"),
+    ("Màu đánh dấu khung không dùng:", "Inactive mark color:"),
+    ("Nền tiêu đề cột:", "Column header background:"),
+    ("Chữ tiêu đề cột:", "Column header text:"),
+    ("Viền khung đang dùng:", "Active panel border:"),
+    ("Chữ khung không dùng:", "Inactive text color:"),
+    ("Nền khung không dùng:", "Inactive background:"),
 ];
 
 #[cfg(test)]
@@ -402,7 +428,7 @@ mod tests {
     #[test]
     fn all_strings_translated() {
         let keys: std::collections::HashSet<&str> = EN.iter().map(|(k, _)| *k).collect();
-        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs"), include_str!("colorpick.rs")];
+        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs"), include_str!("colorpick.rs"), include_str!("themeui.rs")];
         let mut missing = Vec::new();
         for src in srcs {
             for pat in ["tr(\"", "t(\"", "tf(\""] {

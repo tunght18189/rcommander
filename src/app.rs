@@ -159,6 +159,7 @@ pub struct App {
     focus_search: bool,
     /// icon tùy chọn của các nút (ảnh .png/.ico…)
     img_icons: HashMap<String, Option<egui::TextureHandle>>,
+    theme_preview: crate::themeui::PreviewState,
 }
 
 fn c32(c: Rgb) -> Color32 {
@@ -182,6 +183,8 @@ impl App {
         if cfg.dark_mode && !cfg.theme.dark_ui {
             cfg.theme = config::Theme::dark();
         }
+        // màu gắn với màu hệ thống Windows: lấy lại theo cài đặt Windows hiện tại
+        cfg.theme.resolve_sys();
         setup_fonts(&ctx);
         apply_style(&ctx, &cfg);
 
@@ -238,6 +241,7 @@ impl App {
             search_text: String::new(),
             focus_search: false,
             img_icons: HashMap::new(),
+            theme_preview: Default::default(),
             cfg,
         }
     }
@@ -1597,7 +1601,7 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(160.0), row_h), Sense::click());
         let is_cur = key == cur_key;
         let vis = ui.visuals();
-        let th = self.cfg.theme;
+        let th = self.cfg.theme.clone();
         if is_cur {
             ui.painter().rect_filled(rect, 2.0, c32(th.cursor_bg));
         } else if resp.hovered() {
@@ -1852,7 +1856,7 @@ impl App {
 
         // --- Thanh đường dẫn
         let tab = panel.tab_mut();
-        let th = self.cfg.theme;
+        let th = self.cfg.theme.clone();
         let path_fill = c32(if is_active { th.path_active_bg } else { th.path_inactive_bg });
         let path_text_col = c32(if is_active { th.path_active_text } else { th.path_inactive_text });
         egui::Frame::NONE.fill(path_fill).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
@@ -2039,7 +2043,8 @@ impl App {
         }
         let sizes = self.sizes.lock().unwrap();
         let cfg = &self.cfg;
-        ui.painter().rect_filled(Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, list_h)), 0.0, c32(th.list_bg));
+        let lvl = if is_active { 1.0 } else { th.inactive_brightness };
+        ui.painter().rect_filled(Rect::from_min_size(ui.cursor().min, Vec2::new(full_w, list_h)), 0.0, c32(crate::themeui::dim(th.list_bg, lvl)));
         let icons = &mut self.icons;
         let show_icons = cfg.show_icons;
         let drag_pos = if self.drag.is_some() { ui.ctx().pointer_latest_pos() } else { None };
@@ -2066,32 +2071,30 @@ impl App {
                     let selected = tab_ref.is_selected(e);
                     let hl = if cfg.highlights.is_empty() { None } else { cfg.highlights.get(&path_key(&e.path)).copied() };
                     if th.alt_rows && row % 2 == 1 {
-                        painter.rect_filled(r, 0.0, c32(th.alt_bg));
+                        painter.rect_filled(r, 0.0, c32(crate::themeui::dim(th.alt_bg, lvl)));
                     }
                     if let Some(c) = hl {
                         painter.rect_filled(r, 0.0, c32(c));
                     }
-                    let mut col = match hl {
+                    let rule = if hl.is_none() && !e.is_dir { cfg.rule_color(&e.ext) } else { None };
+                    let mut base = match hl {
                         Some(c) => contrast(c),
                         None if e.is_dir => c32(th.dir_text),
-                        None => cfg.rule_color(&e.ext).map(c32).unwrap_or(c32(th.text)),
+                        None => rule.map(c32).unwrap_or(c32(th.text)),
                     };
                     if e.hidden && hl.is_none() {
-                        col = col.gamma_multiply(0.55);
+                        base = base.gamma_multiply(0.55);
                     }
-                    if is_cur {
-                        if is_active {
-                            painter.rect_filled(r, 0.0, c32(th.cursor_bg));
-                            col = c32(th.cursor_text);
-                        } else {
-                            painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, c32(th.cursor_inactive)), egui::StrokeKind::Inside);
-                        }
-                    } else if resp.hovered() {
+                    let look = crate::themeui::row_look(&th, is_active, is_cur, selected, base, rule.is_some() || hl.is_some());
+                    if let Some(b) = look.bg {
+                        painter.rect_filled(r, 0.0, b);
+                    }
+                    if let Some(f) = look.frame {
+                        painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, f), egui::StrokeKind::Inside);
+                    } else if !is_cur && resp.hovered() {
                         painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.0, vis.widgets.hovered.bg_stroke.color), egui::StrokeKind::Inside);
                     }
-                    if selected {
-                        col = c32(if is_cur && is_active { th.marked_cursor_text } else { th.marked_text });
-                    }
+                    let col = look.text;
                     let font = if selected { egui::FontId::new(font.size, font.family.clone()) } else { font.clone() };
                     let cy = r.center().y;
                     let mut x = r.min.x + 4.0;
@@ -2515,7 +2518,7 @@ impl App {
         let mut changed = false;
         egui::Window::new(tr("Cài đặt"))
             .open(&mut open)
-            .default_size([980.0, 560.0])
+            .default_size([1080.0, 780.0])
             .min_size([520.0, 300.0])
             .resizable(true)
             .show(ctx, |ui| {
@@ -2683,60 +2686,11 @@ impl App {
                         }
                     }
                     SettingsTab::Theme => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(tr("Mẫu có sẵn:"));
-                            for (name, f) in config::THEME_PRESETS {
-                                if ui.button(tr(name)).clicked() {
-                                    self.cfg.theme = f();
-                                    self.cfg.dark_mode = self.cfg.theme.dark_ui;
-                                    apply_style(ctx, &self.cfg);
-                                    changed = true;
-                                }
-                            }
-                        });
-                        ui.separator();
-                        let w = config::Theme::windows();
-                        let hwnd = self.hwnd;
-                        let config::Config { theme: th, recent_colors, custom_colors, .. } = &mut self.cfg;
-                        let mut cx = colorpick::Ctx { recent: recent_colors, custom: custom_colors, hwnd };
-                        {
-                            let mut items: Vec<(&str, &mut Rgb, Rgb)> = vec![
-                                ("Chữ (file)", &mut th.text, w.text),
-                                ("Chữ (thư mục)", &mut th.dir_text, w.dir_text),
-                                ("Nền danh sách", &mut th.list_bg, w.list_bg),
-                                ("Nền dòng xen kẽ", &mut th.alt_bg, w.alt_bg),
-                                ("Thanh chọn (khung đang dùng)", &mut th.cursor_bg, w.cursor_bg),
-                                ("Chữ trên thanh chọn", &mut th.cursor_text, w.cursor_text),
-                                ("Khung thanh chọn (khung kia)", &mut th.cursor_inactive, w.cursor_inactive),
-                                ("Viền khung đang dùng", &mut th.panel_border, w.panel_border),
-                                ("Chữ mục đánh dấu", &mut th.marked_text, w.marked_text),
-                                ("Chữ mục đánh dấu trên thanh chọn", &mut th.marked_cursor_text, w.marked_cursor_text),
-                                ("Nền tiêu đề cột", &mut th.header_bg, w.header_bg),
-                                ("Chữ tiêu đề cột", &mut th.header_text, w.header_text),
-                                ("Nền đường dẫn (đang dùng)", &mut th.path_active_bg, w.path_active_bg),
-                                ("Chữ đường dẫn (đang dùng)", &mut th.path_active_text, w.path_active_text),
-                                ("Nền đường dẫn (khung kia)", &mut th.path_inactive_bg, w.path_inactive_bg),
-                                ("Chữ đường dẫn (khung kia)", &mut th.path_inactive_text, w.path_inactive_text),
-                            ];
-                            ui.weak(tr("Bấm vào ô màu để mở bảng chọn màu."));
-                            egui::Grid::new("theme").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
-                                for (i, (label, c, def)) in items.iter_mut().enumerate() {
-                                    ui.label(tr(label));
-                                    changed |= colorpick::field(ui, c, Some(*def), &mut cx);
-                                    if i % 2 == 1 {
-                                        ui.end_row();
-                                    }
-                                }
-                            });
-                        }
-                        changed |= ui.checkbox(&mut th.alt_rows, tr("Tô màu dòng xen kẽ")).changed();
-                        if ui.checkbox(&mut th.dark_ui, tr("Menu và nút kiểu tối")).changed() {
-                            self.cfg.dark_mode = self.cfg.theme.dark_ui;
+                        let (ch, st) = crate::themeui::page(ui, &mut self.cfg, &mut self.theme_preview, self.hwnd);
+                        if st {
                             apply_style(ctx, &self.cfg);
-                            changed = true;
                         }
-                        ui.add_space(6.0);
-                        ui.weak(tr("Màu chữ theo đuôi file (tab bên cạnh) và màu đánh dấu file được ưu tiên hơn màu chữ ở đây."));
+                        changed |= ch;
                     }
                     SettingsTab::Colors => {
                         ui.weak(tr("Tô màu chữ theo loại file trong danh sách."));

@@ -317,6 +317,8 @@ pub struct Config {
     pub empty_click: u8,
     /// Tab xuống nhiều dòng khi không đủ chỗ (false: một dòng, cuộn ngang)
     pub tabs_multiline: bool,
+    /// Bấm chuột thường (không Ctrl/Shift) vào một file chưa chọn sẽ bỏ chọn các file đang được đánh dấu
+    pub click_clears_selection: bool,
 }
 
 impl Default for Config {
@@ -439,6 +441,7 @@ impl Default for Config {
             type_to_filter: true,
             empty_click: 1,
             tabs_multiline: true,
+            click_clears_selection: true,
         }
     }
 }

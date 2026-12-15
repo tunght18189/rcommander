@@ -531,6 +531,7 @@ impl App {
             Action::SetActive(p) => self.active = p,
             Action::Click { p, row, mods } => {
                 self.active = p;
+                let clears = self.cfg.click_clears_selection;
                 let tab = self.panels[p].tab_mut();
                 if mods.ctrl || mods.command {
                     tab.toggle_select(row);
@@ -539,6 +540,10 @@ impl App {
                     let a = tab.anchor.unwrap_or(tab.cursor);
                     tab.select_range(a, row, true);
                 } else {
+                    // bấm thường vào file chưa chọn: bỏ chọn nhóm file đang bôi đỏ (giống Explorer)
+                    if clears && tab.entry_at(row).is_some_and(|e| !tab.is_selected(e)) {
+                        tab.selected.clear();
+                    }
                     tab.anchor = Some(row);
                 }
                 tab.cursor = row;
@@ -2504,6 +2509,12 @@ impl App {
                             .checkbox(&mut self.cfg.type_to_filter, tr("Gõ chữ trong danh sách để lọc (tắt: nhảy tới file theo tên)"))
                             .changed();
                         changed |= ui.checkbox(&mut self.cfg.tabs_multiline, tr("Tab xuống nhiều dòng khi mở nhiều tab")).changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.cfg.click_clears_selection,
+                                tr("Bấm chuột (không giữ Ctrl/Shift) vào file khác thì bỏ chọn các file đang đánh dấu"),
+                            )
+                            .changed();
                         ui.horizontal(|ui| {
                             ui.label(tr("Bấm vào chỗ trống trong danh sách:"));
                             let names = [tr("Không làm gì"), tr("Bấm đúp: lên thư mục cha"), tr("Bấm một lần: lên thư mục cha")];

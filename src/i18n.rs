@@ -383,6 +383,7 @@ const EN: &[(&str, &str)] = &[
     ("Mở ô lọc", "Open filter box"),
     ("Tìm file trong thư mục hiện tại và thư mục con", "Find files in the current folder and subfolders"),
     ("Trong kết quả tìm kiếm: tới thư mục chứa file", "In search results: go to containing folder"),
+    ("Bấm chuột (không giữ Ctrl/Shift) vào file khác thì bỏ chọn các file đang đánh dấu", "Clicking another file (without Ctrl/Shift) clears the marked files"),
 ];
 
 #[cfg(test)]

@@ -89,6 +89,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Tìm kiếm**: ô tìm kiếm riêng trên thanh công cụ. Bấm vào ô hoặc nhấn Alt+F7 / Ctrl+Shift+F, gõ rồi nhấn Enter.
   Chương trình tìm theo tên trong thư mục hiện tại và mọi thư mục con, chạy nền. Kết quả hiện trong một tab 🔍 riêng.
   Trong tab kết quả: Enter mở file, Ctrl+Enter tới thư mục chứa file, Backspace thoát về thư mục.
+- **Chọn nhiều file**: Ctrl+bấm, Shift+bấm, Insert, Space hoặc Shift+↑↓. Các file được chọn bôi đỏ. Bấm chuột thường (không giữ Ctrl/Shift) vào một file khác thì bỏ chọn cả nhóm, giống Explorer. Bấm vào chính một file trong nhóm thì nhóm vẫn giữ nguyên để kéo thả. Có thể tắt trong Cài đặt › Chung.
 - **Sao chép hoặc kéo thả xong**: con trỏ ở khung đích tự đặt vào file vừa chép; chép nhiều file thì cả nhóm được đánh dấu.
 - **Thanh địa chỉ dạng từng đoạn**: `H: › OneDrive › GKFV › 2026`. Bấm vào đoạn nào thì chuyển tới thư mục đó. Bấm vào chỗ trống trên thanh (hoặc Ctrl+L) để gõ địa chỉ mới, kể cả `\\server\share`.
 - **Kéo đổi độ rộng cột** Tên / Đuôi / Kích thước / Ngày ở ranh giới tiêu đề cột. Bấm đúp vào ranh giới để về mặc định.

@@ -471,6 +471,8 @@ pub struct Config {
     pub solid_scrollbar: bool,
     /// Độ rộng thanh cuộn (px)
     pub scrollbar_width: f32,
+    /// Màu tay cầm thanh cuộn danh sách file (None: tự theo màu chữ/nền)
+    pub scrollbar_color: Option<Rgb>,
 }
 
 impl Default for Config {
@@ -596,7 +598,8 @@ impl Default for Config {
             click_clears_selection: true,
             single_panel: false,
             solid_scrollbar: true,
-            scrollbar_width: 12.0,
+            scrollbar_width: 8.0,
+            scrollbar_color: None,
         }
     }
 }

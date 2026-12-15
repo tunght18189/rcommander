@@ -2078,8 +2078,25 @@ impl App {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 5.0;
         tab.row_h = row_h;
+        // Thanh cuộn riêng của danh sách file: độ rộng/màu tùy chỉnh, hình chữ nhật,
+        // lùi vào trong để khung viền của khung đang dùng không đè lên
+        let list_scroll = {
+            let w = self.cfg.scrollbar_width.clamp(2.0, 20.0);
+            if self.cfg.solid_scrollbar {
+                egui::style::ScrollStyle {
+                    bar_width: w,
+                    handle_min_length: 24.0,
+                    bar_inner_margin: 2.0,
+                    bar_outer_margin: 3.0,
+                    foreground_color: true,
+                    ..egui::style::ScrollStyle::solid()
+                }
+            } else {
+                egui::style::ScrollStyle { bar_width: w.max(6.0), ..egui::style::ScrollStyle::floating() }
+            }
+        };
         // chừa chỗ cho thanh cuộn kiểu "luôn hiện" để nó không bị đẩy ra ngoài khung
-        let sb_w = if ui.spacing().scroll.floating { 0.0 } else { ui.spacing().scroll.allocated_width() };
+        let sb_w = if list_scroll.floating { 0.0 } else { list_scroll.allocated_width() };
         let full_w = ui.available_width() - sb_w;
         let auto_date = ui.fonts_mut(|f| f.layout_no_wrap("00/00/0000 00:00".into(), font.clone(), Color32::WHITE).size().x) + 16.0;
         let cw = self.cfg.col_widths;
@@ -2171,10 +2188,27 @@ impl App {
         let native_menu = cfg.native_menu && cfg!(windows);
         let brackets = cfg.dir_brackets;
         let mut cursor_rect = Rect::NOTHING;
+        let saved_visuals = ui.visuals().clone();
+        let saved_scroll = ui.spacing().scroll;
+        {
+            let list_bg = c32(crate::themeui::dim(th.list_bg, lvl));
+            let text = c32(th.text);
+            let base = cfg.scrollbar_color.map(c32).unwrap_or_else(|| list_bg.lerp_to_gamma(text, 0.45));
+            let hover = base.lerp_to_gamma(text, 0.35);
+            let down = base.lerp_to_gamma(text, 0.6);
+            ui.spacing_mut().scroll = list_scroll;
+            let v = ui.visuals_mut();
+            v.extreme_bg_color = list_bg; // rãnh thanh cuộn cùng màu nền danh sách
+            for (w, c) in [(&mut v.widgets.inactive, base), (&mut v.widgets.hovered, hover), (&mut v.widgets.active, down)] {
+                w.fg_stroke.color = c;
+                w.corner_radius = egui::CornerRadius::ZERO;
+            }
+        }
         let out = {
             let tab_ref: &Tab = tab;
             ui.spacing_mut().item_spacing.y = 0.0;
             sa.show_rows(ui, row_h, n, |ui, range| {
+                *ui.visuals_mut() = saved_visuals.clone();
                 for row in range {
                     let Some(e) = tab_ref.entry_at(row) else { continue };
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::click_and_drag());
@@ -2308,6 +2342,8 @@ impl App {
                 }
             })
         };
+        *ui.visuals_mut() = saved_visuals;
+        ui.spacing_mut().scroll = saved_scroll;
         drop(sizes);
         if drop_row.is_some() {
             self.drop_row = drop_row;
@@ -2751,14 +2787,18 @@ impl App {
                             }
                         });
                         ui.horizontal(|ui| {
-                            if ui.checkbox(&mut self.cfg.solid_scrollbar, tr("Thanh cuộn luôn hiện rõ (tắt: mỏng, chỉ to ra khi rê chuột)")).changed() {
-                                apply_style(ctx, &self.cfg);
+                            changed |= ui.checkbox(&mut self.cfg.solid_scrollbar, tr("Thanh cuộn danh sách file luôn hiện (tắt: chỉ hiện khi rê chuột)")).changed();
+                            ui.label(tr("Độ rộng:"));
+                            changed |= ui.add(egui::Slider::new(&mut self.cfg.scrollbar_width, 2.0..=20.0).step_by(1.0).suffix(" px")).changed();
+                            let mut own = self.cfg.scrollbar_color.is_some();
+                            if ui.checkbox(&mut own, tr("Màu riêng:")).changed() {
+                                self.cfg.scrollbar_color = own.then_some([0, 120, 215]);
                                 changed = true;
                             }
-                            ui.label(tr("Độ rộng:"));
-                            if ui.add(egui::Slider::new(&mut self.cfg.scrollbar_width, 6.0..=20.0).step_by(1.0).suffix(" px")).changed() {
-                                apply_style(ctx, &self.cfg);
-                                changed = true;
+                            if let Some(c) = self.cfg.scrollbar_color.as_mut() {
+                                let hwnd = self.hwnd;
+                                let mut cx = colorpick::Ctx { recent: &mut self.cfg.recent_colors, custom: &mut self.cfg.custom_colors, hwnd };
+                                changed |= colorpick::field(ui, c, Some([0, 120, 215]), &mut cx);
                             }
                         });
                         ui.horizontal(|ui| {
@@ -3798,12 +3838,14 @@ fn apply_style(ctx: &egui::Context, cfg: &Config) {
         ]
         .into();
         s.spacing.button_padding = Vec2::new(6.0, 2.0);
-        let w = cfg.scrollbar_width.clamp(4.0, 24.0);
-        s.spacing.scroll = if cfg.solid_scrollbar {
-            // luôn hiện rõ, chiếm chỗ riêng bên phải danh sách
-            egui::style::ScrollStyle { bar_width: w, handle_min_length: 28.0, bar_inner_margin: 2.0, foreground_color: true, ..egui::style::ScrollStyle::solid() }
-        } else {
-            egui::style::ScrollStyle { bar_width: w, ..egui::style::ScrollStyle::floating() }
+        // thanh cuộn chung (cây thư mục, xem trước, hộp thoại): luôn hiện rõ.
+        // Thanh cuộn của danh sách file chỉnh riêng trong file_panel.
+        s.spacing.scroll = egui::style::ScrollStyle {
+            bar_width: 12.0,
+            handle_min_length: 28.0,
+            bar_inner_margin: 2.0,
+            foreground_color: true,
+            ..egui::style::ScrollStyle::solid()
         };
     });
 }

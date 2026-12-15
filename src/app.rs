@@ -72,6 +72,9 @@ enum Action {
     DropCopy { files: Vec<PathBuf>, dest: PathBuf, kind: JobKind },
     DropOnToolbar(Vec<PathBuf>),
     NativeMenu { p: usize, keyboard: bool },
+    /// menu nền thư mục (chuột phải vào chỗ trống)
+    BackgroundMenu { p: usize, keyboard: bool },
+    FolderProperties(usize),
     ReopenTab,
     QuickSetMode(usize, bool),
     Search(String),
@@ -154,6 +157,8 @@ pub struct App {
     cursor_rects: [Rect; 2],
     /// menu dự phòng của RCommander khi không mở được menu Windows
     fallback_menu: Option<(usize, Pos2)>,
+    /// menu nền dự phòng (khi không mở được menu Windows)
+    fallback_bg: Option<(usize, Pos2)>,
     refresh_at: Option<Instant>,
     search_text: String,
     focus_search: bool,
@@ -239,6 +244,7 @@ impl App {
             drop_row: None,
             cursor_rects: [Rect::NOTHING; 2],
             fallback_menu: None,
+            fallback_bg: None,
             refresh_at: None,
             search_text: String::new(),
             focus_search: false,
@@ -759,6 +765,15 @@ impl App {
                     if !other.is_empty() {
                         self.apply(Action::DropCopy { files: other, dest, kind }, ctx);
                     }
+                } else if let Some(h) = self.hwnd {
+                    // không có danh sách file thường (vd: chép từ Remote Desktop – file ảo):
+                    // nhờ lệnh Paste của Windows
+                    let dir = self.tab().path.clone();
+                    if winshell::shell_paste(h, &dir) {
+                        self.refresh_at = Some(Instant::now() + std::time::Duration::from_millis(800));
+                    } else {
+                        self.set_status(tr("Clipboard không có file để dán"));
+                    }
                 }
             }
             Action::Copy | Action::Move => {
@@ -1094,6 +1109,7 @@ impl App {
                 self.active = p;
                 let files = self.tab().targets();
                 if files.is_empty() {
+                    self.apply(Action::BackgroundMenu { p, keyboard }, ctx);
                     return;
                 }
                 let (entries, table) = self.menu_entries(&files);
@@ -1133,6 +1149,41 @@ impl App {
                         self.fallback_menu = pos.map(|pos| (p, pos));
                     }
                 }
+            }
+            Action::BackgroundMenu { p, keyboard } => {
+                self.active = p;
+                let folder = self.panels[p].tab().path.clone();
+                let (entries, table) = self.background_entries(p);
+                let at = if keyboard {
+                    let r = self.cursor_rects[p];
+                    let ppp = ctx.pixels_per_point();
+                    self.hwnd.map(|h| winshell::client_to_screen(h, ((r.min.x + 40.0) * ppp) as i32, (r.max.y * ppp) as i32))
+                } else {
+                    None
+                };
+                let Some(hwnd) = self.hwnd else {
+                    self.fallback_bg = ctx.pointer_latest_pos().map(|pos| (p, pos));
+                    return;
+                };
+                let shift = ctx.input(|i| i.modifiers.shift);
+                match winshell::show_background_menu(hwnd, &folder, &entries, at, shift) {
+                    winshell::MenuOutcome::Ours(id) => {
+                        if let Some(a) = table.into_iter().nth(id as usize) {
+                            self.apply(a, ctx);
+                        }
+                    }
+                    winshell::MenuOutcome::Invoked => {
+                        self.refresh_at = Some(Instant::now() + std::time::Duration::from_millis(600));
+                    }
+                    winshell::MenuOutcome::Failed => {
+                        self.fallback_bg = ctx.pointer_latest_pos().or(Some(self.cursor_rects[p].left_bottom())).map(|pos| (p, pos));
+                    }
+                    _ => {}
+                }
+            }
+            Action::FolderProperties(p) => {
+                let path = self.panels[p].tab().path.clone();
+                platform::properties(&path);
             }
             Action::DropOnToolbar(files) => {
                 for f in files {
@@ -2192,6 +2243,19 @@ impl App {
                         cursor_rect = r;
                     }
                     let native = native_menu && !e.is_parent;
+                    if e.is_parent {
+                        // dòng ".." = chính thư mục hiện tại: chuột phải mở menu nền thư mục
+                        if resp.secondary_clicked() {
+                            acts.push(Action::SetActive(p));
+                            if native_menu {
+                                acts.push(Action::BackgroundMenu { p, keyboard: false });
+                            }
+                        }
+                        if !native_menu {
+                            resp.context_menu(|ui| background_menu(ui, p, cfg, acts));
+                        }
+                        continue;
+                    }
                     if resp.secondary_clicked() {
                         if !selected {
                             acts.push(Action::RightClick { p, row });
@@ -2234,6 +2298,16 @@ impl App {
             }
             if go_up {
                 acts.push(Action::Up(p));
+            }
+            if er.secondary_clicked() {
+                acts.push(Action::SetActive(p));
+                if native_menu {
+                    acts.push(Action::BackgroundMenu { p, keyboard: false });
+                }
+            }
+            if !native_menu {
+                let cfg = &self.cfg;
+                er.context_menu(|ui| background_menu(ui, p, cfg, acts));
             }
         }
 
@@ -2877,6 +2951,48 @@ impl App {
         (out, table)
     }
 
+    /// Các mục RCommander chèn vào đầu menu nền thư mục
+    fn background_entries(&self, p: usize) -> (Vec<winshell::MenuEntry>, Vec<Action>) {
+        use winshell::MenuEntry as M;
+        let mut table: Vec<Action> = Vec::new();
+        let add = |table: &mut Vec<Action>, text: String, a: Action| {
+            table.push(a);
+            M::Item { id: (table.len() - 1) as u32, text }
+        };
+        let mut out = vec![
+            add(&mut table, format!("{}\tCtrl+R", tr("Làm mới")), Action::Refresh),
+            add(&mut table, format!("{}\tCtrl+V", tr("Dán")), Action::ClipPaste),
+            add(&mut table, format!("{}\tF7", tr("Tạo thư mục")), Action::Mkdir),
+            add(&mut table, tr("Mở CMD tại đây").into(), Action::OpenCmd),
+        ];
+        let mut sort = Vec::new();
+        for (name, key) in [("Tên", SortKey::Name), ("Đuôi", SortKey::Ext), ("Kích thước", SortKey::Size), ("Ngày sửa", SortKey::Date)] {
+            sort.push(add(&mut table, tr(name).into(), Action::Sort { p, key }));
+        }
+        out.push(M::Sub { text: tr("Sắp xếp theo").into(), items: sort });
+        out.push(add(&mut table, format!("{}\tCtrl+D", tr("★ Thêm thư mục hiện tại")), Action::AddHot));
+        out.push(add(&mut table, format!("{}\tCtrl+Shift+C", tr("Chép đường dẫn")), Action::CopyPathText));
+        out.push(add(&mut table, tr("Thuộc tính thư mục").into(), Action::FolderProperties(p)));
+        (out, table)
+    }
+
+    /// Menu nền dự phòng
+    fn fallback_bg_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Action>) {
+        let Some((p, pos)) = self.fallback_bg else { return };
+        let before = acts.len();
+        let cfg = &self.cfg;
+        let r = egui::Area::new(egui::Id::unique("fallback-bg"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| background_menu(ui, p, cfg, acts));
+            });
+        let clicked_outside = ctx.input(|i| i.pointer.any_pressed()) && !r.response.rect.contains(ctx.pointer_latest_pos().unwrap_or_default());
+        if acts.len() > before || clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.fallback_bg = None;
+        }
+    }
+
     /// Menu dự phòng (của RCommander) khi không mở được menu Windows
     fn fallback_menu_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Action>) {
         let Some((p, pos)) = self.fallback_menu else { return };
@@ -3062,6 +3178,7 @@ impl eframe::App for App {
         self.settings_window(&ctx);
         self.viewer_window(&ctx, external);
         self.fallback_menu_ui(&ctx, &mut acts);
+        self.fallback_bg_ui(&ctx, &mut acts);
         if self.refresh_at.is_some_and(|t| Instant::now() >= t) {
             self.refresh_at = None;
             acts.push(Action::Refresh);
@@ -3222,6 +3339,7 @@ const KEYS: &[(&str, &str)] = &[
     ("F9", "Bật/tắt cây thư mục"),
     ("Ctrl+Shift+T", "Mở lại tab vừa đóng"),
     ("Shift+F10", "Menu chuột phải của Windows"),
+    ("Chuột phải vào chỗ trống / dòng ..", "Menu thư mục: Dán, New ▸, Mở CMD…"),
     ("Kéo file ra Explorer / Desktop / ứng dụng khác", "Sao chép, di chuyển hoặc đính kèm file"),
     ("Kéo file vào nút ứng dụng / khung kia", "Mở bằng ứng dụng, hoặc sao chép (Shift: di chuyển)"),
 ];
@@ -3731,4 +3849,52 @@ fn breadcrumb_segments(path: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     segs.reverse();
     segs
+}
+
+/// Menu nền thư mục của RCommander (dùng khi không có / không mở được menu Windows)
+fn background_menu(ui: &mut egui::Ui, p: usize, _cfg: &Config, acts: &mut Vec<Action>) {
+    ui.set_min_width(220.0);
+    if ui.add(egui::Button::new(tr("Làm mới")).shortcut_text("Ctrl+R")).clicked() {
+        acts.push(Action::SetActive(p));
+        acts.push(Action::Refresh);
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tr("Dán")).shortcut_text("Ctrl+V")).clicked() {
+        acts.push(Action::SetActive(p));
+        acts.push(Action::ClipPaste);
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tr("Tạo thư mục")).shortcut_text("F7")).clicked() {
+        acts.push(Action::SetActive(p));
+        acts.push(Action::Mkdir);
+        ui.close();
+    }
+    if ui.button(tr("Mở CMD tại đây")).clicked() {
+        acts.push(Action::SetActive(p));
+        acts.push(Action::OpenCmd);
+        ui.close();
+    }
+    ui.menu_button(tr("Sắp xếp theo"), |ui| {
+        for (name, key) in [("Tên", SortKey::Name), ("Đuôi", SortKey::Ext), ("Kích thước", SortKey::Size), ("Ngày sửa", SortKey::Date)] {
+            if ui.button(tr(name)).clicked() {
+                acts.push(Action::Sort { p, key });
+                ui.close();
+            }
+        }
+    });
+    ui.separator();
+    if ui.add(egui::Button::new(tr("★ Thêm thư mục hiện tại")).shortcut_text("Ctrl+D")).clicked() {
+        acts.push(Action::SetActive(p));
+        acts.push(Action::AddHot);
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tr("Chép đường dẫn")).shortcut_text("Ctrl+Shift+C")).clicked() {
+        acts.push(Action::SetActive(p));
+        acts.push(Action::CopyPathText);
+        ui.close();
+    }
+    if ui.button(tr("Thuộc tính thư mục")).clicked() {
+        acts.push(Action::FolderProperties(p));
+        ui.close();
+    }
 }

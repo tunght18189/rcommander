@@ -411,6 +411,11 @@ const EN: &[(&str, &str)] = &[
     ("Viền khung đang dùng:", "Active panel border:"),
     ("Chữ khung không dùng:", "Inactive text color:"),
     ("Nền khung không dùng:", "Inactive background:"),
+    ("Clipboard không có file để dán", "Clipboard has no files to paste"),
+    ("Sắp xếp theo", "Sort by"),
+    ("Thuộc tính thư mục", "Folder properties"),
+    ("Chuột phải vào chỗ trống / dòng ..", "Right-click empty space / the .. row"),
+    ("Menu thư mục: Dán, New ▸, Mở CMD…", "Folder menu: Paste, New ▸, Open CMD…"),
 ];
 
 #[cfg(test)]

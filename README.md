@@ -91,6 +91,9 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Menu chuột phải của Windows**: có đủ các mục giống Explorer (NanaZip/7‑Zip, OneDrive, PDF‑XChange, Send to, Open with…). RCommander chèn thêm các mục riêng lên đầu menu:
   mở bằng ứng dụng đã cấu hình hoặc ứng dụng trên thanh công cụ, tô màu, sao chép/di chuyển sang khung kia, chép đường dẫn.
   Shift+chuột phải hiện thêm lệnh mở rộng (giống Explorer). Shift+F10 mở menu bằng bàn phím. Có thể tắt trong Cài đặt › Chung để dùng menu riêng của RCommander.
+- **Chuột phải vào chỗ trống** trong thư mục (hoặc vào dòng `..`, hoặc Shift+F10 khi con trỏ ở `..`) mở **menu thư mục** giống Explorer: New ▸ (tạo file/thư mục mới), Paste, Open in Terminal, Properties và các mục do phần mềm khác thêm vào.
+  Phía trên menu có các mục của RCommander: Làm mới, Dán, Tạo thư mục, Mở CMD, Sắp xếp theo ▸, Thêm vào Yêu thích, Chép đường dẫn, Thuộc tính thư mục.
+- **Dán file từ Remote Desktop**: Ctrl+V hoặc "Dán" nhận được cả file chép từ Remote Desktop và các "file ảo" khác. Trường hợp này RCommander dùng chính lệnh Paste của Windows.
 - Ctrl+C / Ctrl+X / Ctrl+V dùng chung clipboard với Windows Explorer. Alt+Enter mở Properties.
 - **Lọc khi gõ**: đang ở trong thư mục mà gõ chữ thì danh sách chỉ còn các mục có chứa chuỗi đó. Ô lọc hiện ở thanh trạng thái phía dưới khung, kèm số mục khớp.
   Backspace xóa bớt ký tự, Esc hoặc nút ✖ để bỏ lọc. Dùng được ký tự đại diện (`*.pdf`) và nhiều mẫu cách nhau bởi `;` (`*.doc*;*.xls*`). Ctrl+F mở ô lọc.

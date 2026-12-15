@@ -576,12 +576,65 @@ mod imp {
     /// Hiện menu chuột phải của Windows cho các file (cùng thư mục), có thêm các mục của RCommander ở đầu.
     /// `at`: vị trí trên màn hình (pixel); None = vị trí chuột.
     pub fn show_context_menu(main: HWND, files: &[PathBuf], extra: &[MenuEntry], at: Option<(i32, i32)>, extended: bool) -> MenuOutcome {
-        let Some(owner) = menu_owner() else { return MenuOutcome::Failed };
         let Some((arr, _pidls)) = shell_items(files) else { return MenuOutcome::Failed };
         let cm: IContextMenu = match unsafe { arr.BindToHandler(None, &BHID_SFUIObject) } {
             Ok(c) => c,
             Err(_) => return MenuOutcome::Failed,
         };
+        let dir = files[0].parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        run_menu(main, cm, extra, at, extended, files, &dir, false)
+    }
+
+    /// Menu nền của thư mục (chuột phải vào chỗ trống): New ▸, Paste, Open in Terminal, Properties…
+    pub fn show_background_menu(main: HWND, folder: &Path, extra: &[MenuEntry], at: Option<(i32, i32)>, extended: bool) -> MenuOutcome {
+        let Some(cm) = background_cm(main, folder) else { return MenuOutcome::Failed };
+        run_menu(main, cm, extra, at, extended, &[folder.to_path_buf()], folder, true)
+    }
+
+    fn background_cm(main: HWND, folder: &Path) -> Option<IContextMenu> {
+        let (arr, _pidls) = shell_items(&[folder.to_path_buf()])?;
+        unsafe {
+            let item: IShellItem = arr.GetItemAt(0).ok()?;
+            let sf: IShellFolder = item.BindToHandler(None, &BHID_SFObject).ok()?;
+            sf.CreateViewObject(main).ok()
+        }
+    }
+
+    /// Dán bằng lệnh Paste của Windows vào thư mục (hỗ trợ cả file chép từ Remote Desktop, file ảo…)
+    pub fn shell_paste(main: HWND, folder: &Path) -> bool {
+        let Some(cm) = background_cm(main, folder) else { return false };
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return false };
+            let _ = cm.QueryContextMenu(menu, 0, SHELL_FIRST, SHELL_LAST, CMF_NORMAL);
+            let dir = HSTRING::from(folder.as_os_str());
+            let info = CMINVOKECOMMANDINFOEX {
+                cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                fMask: 0x4000, // CMIC_MASK_UNICODE
+                hwnd: main,
+                lpVerb: PCSTR(b"paste\0".as_ptr()),
+                lpVerbW: w!("paste"),
+                lpDirectoryW: PCWSTR(dir.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            let ok = cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO).is_ok();
+            let _ = DestroyMenu(menu);
+            ok
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_menu(
+        main: HWND,
+        cm: IContextMenu,
+        extra: &[MenuEntry],
+        at: Option<(i32, i32)>,
+        extended: bool,
+        files: &[PathBuf],
+        dir: &Path,
+        background: bool,
+    ) -> MenuOutcome {
+        let Some(owner) = menu_owner() else { return MenuOutcome::Failed };
         let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return MenuOutcome::Failed };
         append_entries(menu, extra);
         if !extra.is_empty() {
@@ -589,7 +642,7 @@ mod imp {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
         }
-        let flags = CMF_NORMAL | CMF_EXPLORE | CMF_CANRENAME | if extended { CMF_EXTENDEDVERBS } else { 0 };
+        let flags = CMF_NORMAL | CMF_EXPLORE | if background { 0 } else { CMF_CANRENAME } | if extended { CMF_EXTENDEDVERBS } else { 0 };
         let idx = unsafe { GetMenuItemCount(Some(menu)) }.max(0) as u32;
         if unsafe { cm.QueryContextMenu(menu, idx, SHELL_FIRST, SHELL_LAST, flags) }.is_err() {
             unsafe {
@@ -626,12 +679,12 @@ mod imp {
                     .unwrap_or_default()
             };
             let all_dirs = files.iter().all(|f| f.is_dir());
-            if verb == "rename" {
+            if verb == "rename" && !background {
                 MenuOutcome::Rename
-            } else if all_dirs && files.len() == 1 && (verb == "open" || verb == "explore") {
+            } else if !background && all_dirs && files.len() == 1 && (verb == "open" || verb == "explore") {
                 MenuOutcome::OpenFolder
             } else {
-                let dir = files[0].parent().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
+                let dir = HSTRING::from(dir.as_os_str());
                 let mut info = CMINVOKECOMMANDINFOEX {
                     cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
                     fMask: 0x4000 /* CMIC_MASK_UNICODE */ | CMIC_MASK_PTINVOKE,
@@ -793,6 +846,12 @@ mod imp {
     }
     pub fn drag_out(_m: Hwnd, _f: &[std::path::PathBuf]) -> Option<u32> {
         None
+    }
+    pub fn show_background_menu(_m: Hwnd, _f: &Path, _e: &[super::MenuEntry], _at: Option<(i32, i32)>, _x: bool) -> super::MenuOutcome {
+        super::MenuOutcome::Failed
+    }
+    pub fn shell_paste(_m: Hwnd, _f: &Path) -> bool {
+        false
     }
     pub fn client_to_screen(_h: Hwnd, x: i32, y: i32) -> (i32, i32) {
         (x, y)

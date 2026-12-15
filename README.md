@@ -1,0 +1,125 @@
+# RCommander
+
+Trình quản lý file 2 khung cho Windows, viết bằng Rust. Có các tính năng cơ bản của Double Commander và bố cục chia khung giống Directory Opus. Giao diện có **tiếng Việt và tiếng Anh**.
+
+*A dual-pane file manager for Windows written in Rust: Double Commander basics with a Directory Opus-style layout. English section below.*
+
+```
+┌──────────┬─────────────────┬──────────────────┐
+│          │  Khung file 1   │                  │
+│  Cây     │  (tab, ổ đĩa)   │                  │
+│  thư mục ├─────────────────┤    Xem trước     │
+│          │  Khung file 2   │  (cao hết màn)   │
+│          │  (tab, ổ đĩa)   │                  │
+└──────────┴─────────────────┴──────────────────┘
+```
+
+## Tải về và chạy
+
+Có hai bản, cả hai đều không cần cài đặt và không cần DLL đi kèm (Windows 10/11 64‑bit):
+
+| Bản | File | Cấu hình lưu ở đâu |
+|---|---|---|
+| **Thường** | `RCommander.exe` | `%APPDATA%\RCommander\config.json` |
+| **Portable** | `RCommander-<phiên bản>-portable-win64.zip` | `config.json` cạnh file .exe. Chép cả thư mục vào USB là mang đi được |
+
+Nếu `RCommander.exe` không mở được, thường gặp ở máy cũ, máy ảo hoặc khi dùng qua Remote Desktop, hãy dùng **`RCommander-OpenGL.exe`**. Đây là cùng một chương trình, chỉ khác cách vẽ giao diện. Bản portable cũng có sẵn cả hai file này.
+
+Bạn cũng có thể biến bản thường thành portable: tạo một file tên `portable` (không có đuôi) đặt cạnh `RCommander.exe`.
+
+**Ngôn ngữ:** vào menu *Hiển thị › 🌐 Ngôn ngữ / Language*, hoặc *Cấu hình › Cài đặt › Chung*. Có 3 lựa chọn: Tự động (theo ngôn ngữ của Windows), Tiếng Việt, English. Giao diện đổi ngay, không cần khởi động lại.
+
+## Tính năng
+
+**Bố cục**
+- Cây thư mục bên trái, tự mở theo thư mục đang xem (có thể tắt).
+- Hai khung file xếp trên dưới. Kéo thanh ngăn giữa để đổi tỉ lệ, double‑click thanh ngăn để về 50/50.
+- Khung xem trước bên phải, cao hết màn hình. Nó luôn hiện file đang chọn ở khung đang hoạt động, dù là khung trên hay khung dưới.
+- Xem trước được: ảnh (png, jpg, gif, bmp, webp, ico, tiff), văn bản (UTF‑8, UTF‑16, ANSI), file nhị phân dạng hex, và nội dung thư mục. F3 mở phần xem trước trong cửa sổ lớn.
+
+**Tab**
+- Nhiều tab cho mỗi khung (Ctrl+T, Ctrl+W, Ctrl+Tab). Tab tự xuống dòng khi có nhiều tab.
+- **Đổi màu tab**: chuột phải vào tab rồi chọn một màu có sẵn, hoặc "Màu khác" để tự chọn.
+- Khóa tab, đổi tên tab, nhân bản tab, đóng các tab khác. Bấm chuột giữa để đóng tab.
+
+**Tô màu (highlight)**
+- **Tô màu nền file/thư mục**: chuột phải › Tô màu đánh dấu, hoặc phím Ctrl+1 … Ctrl+8. Ctrl+0 để bỏ.
+- **Màu chữ theo đuôi file** (file nén, chương trình, ảnh, tài liệu…), sửa được trong Cài đặt.
+
+**Truy cập nhanh**
+- Thanh công cụ có nút thư mục và nút ứng dụng. Nút **＋** để thêm. Tham số cho ứng dụng: `%f` là file dưới con trỏ, `%s` là các file đã đánh dấu, `%d` là thư mục hiện tại.
+- Menu **Mở bằng…** khi chuột phải vào file, có thể lọc theo đuôi file.
+- **Yêu thích**: Ctrl+D để thêm, nút ★ trên mỗi khung để mở nhanh.
+
+**Thao tác file**
+- F5 sao chép, F6 di chuyển (chạy nền, có tiến trình và nút Hủy), F7 tạo thư mục, F2 đổi tên, F8/Del xóa vào Thùng rác, Shift+Del xóa vĩnh viễn.
+- Ctrl+C / Ctrl+X / Ctrl+V dùng chung clipboard với Windows Explorer. Alt+Enter mở Properties.
+- Gõ chữ để tìm nhanh, Ctrl+F để lọc, Space trên thư mục để tính dung lượng.
+- Danh sách tự làm mới khi thư mục thay đổi. Đọc ổ mạng `\\server\share` ở luồng nền nên không làm treo giao diện.
+
+Xem toàn bộ phím tắt trong menu **Trợ giúp › Phím tắt**.
+
+## Build từ mã nguồn
+
+Cài Rust từ https://rustup.rs, rồi mở PowerShell tại thư mục mã nguồn:
+
+```powershell
+.\build.ps1                  # build tất cả: bản thường + bản portable
+.\build.ps1 -Only standard   # chỉ RCommander.exe và RCommander-OpenGL.exe
+.\build.ps1 -Only portable   # chỉ file .zip portable
+```
+
+Kết quả nằm trong thư mục `dist\`. Nếu PowerShell chặn script, chạy:
+`powershell -ExecutionPolicy Bypass -File .\build.ps1`
+
+Hoặc build bằng lệnh cargo:
+
+| Lệnh | Kết quả |
+|---|---|
+| `cargo build --release` | Bản thường |
+| `cargo build --release --no-default-features --features opengl` | Bản OpenGL |
+| `cargo build --release --features portable` | Bản portable |
+
+**GitHub Actions:** mỗi lần đẩy code lên `main`, GitHub tự build và lưu các file ở mục *Actions › Artifacts*. Đẩy một tag dạng `v0.1.0` (`git tag v0.1.0 && git push origin v0.1.0`) để tự tạo bản **Release** kèm file .exe và .zip portable.
+
+## Cấu trúc mã nguồn
+
+| File | Nội dung |
+|---|---|
+| `src/main.rs` | Khởi động cửa sổ |
+| `src/app.rs` | Giao diện: menu, thanh công cụ, cây thư mục, 2 khung file, hộp thoại, cài đặt, phím tắt |
+| `src/panel.rs` | Dữ liệu tab/khung: lịch sử, sắp xếp, lọc, đánh dấu, cuộn |
+| `src/fsutil.rs` | Đọc thư mục, ổ đĩa, sao chép/di chuyển/xóa chạy nền |
+| `src/preview.rs` | Khung xem trước (luồng nền đọc file) |
+| `src/platform.rs` | Tích hợp Windows: clipboard file, Properties, chạy chương trình, font |
+| `src/config.rs` | Cấu hình JSON, chế độ portable, bảng màu |
+| `src/i18n.rs` | Bảng dịch tiếng Anh. Thêm chuỗi mới: viết `tr("…")` trong mã rồi thêm một dòng vào bảng `EN` |
+
+Giao diện dùng thư viện [egui](https://github.com/emilk/egui) (bản 0.38).
+
+---
+
+## English
+
+**Download:** `RCommander.exe` (settings stored in `%APPDATA%\RCommander`) or the **portable** zip (settings stored next to the .exe). If the app does not start, which can happen on old GPUs, VMs or Remote Desktop, use `RCommander-OpenGL.exe`. To make the regular build portable, create an empty file named `portable` next to it.
+
+**Language:** *View › 🌐 Ngôn ngữ / Language*, or *Settings › Options… › General*. The choices are Auto (follows Windows), Tiếng Việt, and English. The change applies immediately.
+
+**Layout:** a folder tree on the left, two file panels stacked vertically, and a full-height preview pane on the right that follows the selected file in whichever panel is active.
+
+**Features:**
+- Tabs with custom colors, locking and renaming.
+- File and folder highlight colors (Ctrl+1…8, Ctrl+0 to clear).
+- Text colors by file extension.
+- Quick-access toolbar for folders and apps.
+- *Open with…* menu.
+- Favorites (Ctrl+D).
+- Background copy and move with progress (F5/F6).
+- F7 new folder, F2 rename, F8 delete to Recycle Bin.
+- Ctrl+C/X/V shared with Explorer.
+- Quick search, filter (Ctrl+F), folder size (Space).
+- Auto-refresh; network shares are read in the background.
+
+See *Help › Keyboard shortcuts* for the full list.
+
+**Build:** install Rust, then run `.\build.ps1`. Output goes to `dist\`. Pushing a `v*` tag makes GitHub Actions publish a Release with all binaries.

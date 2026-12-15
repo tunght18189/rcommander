@@ -1,0 +1,2430 @@
+//! Giao diện chính: cây thư mục | 2 khung file trên/dưới | khung xem trước
+
+use crate::i18n::{t as tr, tf};
+use crate::config::{self, Config, OpenWithApp, PALETTE, QuickItem, QuickKind, Rgb};
+use crate::fsutil::{self, Job, JobKind, Overwrite, SizeCache, fmt_size, path_key};
+use crate::panel::{Panel, SortKey, Tab, normalize};
+use crate::platform;
+use crate::preview::{self, Previewer};
+use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+// ---------------------------------------------------------------------------
+
+enum Action {
+    SetActive(usize),
+    Click { p: usize, row: usize, mods: Modifiers },
+    RightClick { p: usize, row: usize },
+    Open { p: usize, row: usize },
+    Navigate { p: usize, path: PathBuf },
+    NavigateNewTab { p: usize, path: PathBuf },
+    NavigateOther(PathBuf),
+    Up(usize),
+    History(usize, isize),
+    Sort { p: usize, key: SortKey },
+    SelectTab { p: usize, t: usize },
+    NewTab(usize),
+    CloseTab { p: usize, t: usize },
+    CloseOtherTabs { p: usize, t: usize },
+    DuplicateTab { p: usize, t: usize },
+    RenameTab { p: usize, t: usize },
+    Highlight(Option<Rgb>),
+    OpenWith(usize),
+    OpenDefault,
+    ShowInExplorer,
+    Properties,
+    CopyPathText,
+    ClipCopy(bool),
+    ClipPaste,
+    Copy,
+    Move,
+    Mkdir,
+    Rename,
+    Delete(bool),
+    View,
+    Edit,
+    Refresh,
+    Quick(usize),
+    QuickRemove(usize),
+    QuickMove(usize, isize),
+    AddQuickFolder,
+    AddQuickApp,
+    AddHot,
+    RemoveHot(usize),
+    SwapPanels,
+    Equalize,
+    SelectAll(bool),
+    Invert,
+    Filter,
+    OpenSettings,
+    OpenCmd,
+    Dirty,
+    Exit,
+}
+
+enum Dialog {
+    CopyMove { kind: JobKind, sources: Vec<PathBuf>, dest: String, overwrite: Overwrite },
+    Mkdir { name: String },
+    Rename { path: PathBuf, name: String },
+    Delete { sources: Vec<PathBuf>, permanent: bool },
+    TabRename { p: usize, t: usize, name: String },
+    Message(String),
+    Keys,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum SettingsTab {
+    General,
+    Quick,
+    OpenWith,
+    Colors,
+    Highlights,
+}
+
+#[derive(Default)]
+struct TreeState {
+    children: HashMap<String, Vec<PathBuf>>,
+    expanded: HashSet<String>,
+    synced: String,
+    scroll_pending: bool,
+}
+
+pub struct App {
+    cfg: Config,
+    panels: [Panel; 2],
+    active: usize,
+    pv: Previewer,
+    jobs: Vec<Arc<Job>>,
+    dialog: Option<Dialog>,
+    dialog_focus: bool,
+    settings_open: bool,
+    settings_tab: SettingsTab,
+    sizes: SizeCache,
+    tree: TreeState,
+    drives: Vec<PathBuf>,
+    drives_checked: Instant,
+    space_cache: HashMap<String, (Option<(u64, u64)>, Instant)>,
+    dirty: bool,
+    last_save: Instant,
+    qsearch: String,
+    qsearch_t: Instant,
+    viewer_open: bool,
+    status: Option<(String, Instant)>,
+    job_errors: Option<Vec<String>>,
+    preview_w: f32,
+}
+
+fn c32(c: Rgb) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+fn contrast(c: Rgb) -> Color32 {
+    let l = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+    if l > 150.0 { Color32::from_rgb(20, 20, 20) } else { Color32::WHITE }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        crate::i18n::apply("auto");
+        let cfg = Config::load();
+        crate::i18n::apply(&cfg.language);
+        setup_fonts(&ctx);
+        apply_style(&ctx, &cfg);
+
+        let mk_panel = |i: usize| {
+            let mut tabs: Vec<Tab> = cfg.tabs[i].iter().map(Tab::from_save).collect();
+            if tabs.is_empty() {
+                tabs.push(Tab::new(dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))));
+            }
+            for t in tabs.iter_mut() {
+                if !t.path.exists() {
+                    t.path = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+                }
+                t.reload(cfg.show_hidden, &ctx);
+            }
+            let active = cfg.active_tab[i].min(tabs.len() - 1);
+            Panel { tabs, active }
+        };
+        let panels = [mk_panel(0), mk_panel(1)];
+        Self {
+            active: cfg.active_panel.min(1),
+            panels,
+            pv: Previewer::new(ctx.clone()),
+            jobs: Vec::new(),
+            dialog: None,
+            dialog_focus: false,
+            settings_open: false,
+            settings_tab: SettingsTab::General,
+            sizes: Arc::new(Mutex::new(HashMap::new())),
+            tree: TreeState::default(),
+            drives: fsutil::drives(),
+            drives_checked: Instant::now(),
+            space_cache: HashMap::new(),
+            dirty: false,
+            last_save: Instant::now(),
+            qsearch: String::new(),
+            qsearch_t: Instant::now(),
+            viewer_open: false,
+            status: None,
+            job_errors: None,
+            preview_w: 0.0,
+            cfg,
+        }
+    }
+
+    fn tab(&self) -> &Tab {
+        self.panels[self.active].tab()
+    }
+    fn tab_mut(&mut self) -> &mut Tab {
+        self.panels[self.active].tab_mut()
+    }
+    fn other(&self) -> usize {
+        1 - self.active
+    }
+
+    fn set_status(&mut self, s: impl Into<String>) {
+        self.status = Some((s.into(), Instant::now()));
+    }
+
+    fn save_config(&mut self) {
+        for i in 0..2 {
+            self.cfg.tabs[i] = self.panels[i].tabs.iter().map(|t| t.to_save()).collect();
+            self.cfg.active_tab[i] = self.panels[i].active;
+        }
+        self.cfg.active_panel = self.active;
+        if let Err(e) = self.cfg.save() {
+            self.set_status(tf("Không lưu được cấu hình: {}", &[&e]));
+        }
+        self.dirty = false;
+        self.last_save = Instant::now();
+    }
+
+    fn navigate(&mut self, p: usize, path: PathBuf, focus: Option<String>, ctx: &egui::Context) {
+        let hidden = self.cfg.show_hidden;
+        let panel = &mut self.panels[p];
+        if panel.tab().locked && path_key(&path) != path_key(&panel.tab().path) {
+            // Tab bị khóa: mở thư mục trong tab mới (giống Double Commander)
+            let mut t = Tab::new(path);
+            t.focus_after_load = focus;
+            t.reload(hidden, ctx);
+            panel.tabs.insert(panel.active + 1, t);
+            panel.active += 1;
+        } else {
+            panel.tab_mut().go(path, focus, hidden, ctx);
+        }
+        self.dirty = true;
+    }
+
+    fn refresh_all(&mut self, ctx: &egui::Context) {
+        let h = self.cfg.show_hidden;
+        for p in self.panels.iter_mut() {
+            p.tab_mut().reload(h, ctx);
+        }
+        self.tree.children.clear();
+    }
+
+    fn disk_space_cached(&mut self, root: &Path) -> Option<(u64, u64)> {
+        let k = path_key(root);
+        if let Some((v, t)) = self.space_cache.get(&k)
+            && t.elapsed().as_secs() < 5
+        {
+            return *v;
+        }
+        let v = fsutil::disk_space(root);
+        self.space_cache.insert(k, (v, Instant::now()));
+        v
+    }
+
+    // -----------------------------------------------------------------------
+    // Bàn phím
+
+    fn handle_keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        if self.dialog.is_some() || ctx.text_edit_focused() || ctx.any_popup_open() {
+            return;
+        }
+        let mut events = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    if is_our_key(*key, *modifiers) {
+                        events.push((*key, *modifiers));
+                        false
+                    } else {
+                        true
+                    }
+                }
+                _ => true,
+            });
+        });
+        let texts: Vec<String> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None })
+                .collect()
+        });
+        let hidden = self.cfg.show_hidden;
+        for (key, m) in events {
+            let ctrl = m.ctrl || m.command;
+            let shift = m.shift;
+            let alt = m.alt;
+            let tab = self.panels[self.active].tab_mut();
+            let page = tab.page_rows();
+            match (key, ctrl, shift, alt) {
+                (Key::ArrowUp, false, s, false) | (Key::ArrowDown, false, s, false) => {
+                    let d = if key == Key::ArrowUp { -1 } else { 1 };
+                    if s {
+                        tab.toggle_select(tab.cursor);
+                    }
+                    tab.move_cursor(d);
+                }
+                (Key::PageUp, false, _, false) => tab.move_cursor(-page),
+                (Key::PageDown, false, _, false) => tab.move_cursor(page),
+                (Key::Home, false, s, false) => {
+                    if s {
+                        let c = tab.cursor;
+                        tab.select_range(0, c, true);
+                    }
+                    tab.set_cursor(0)
+                }
+                (Key::End, false, s, false) => {
+                    let n = tab.view.len().saturating_sub(1);
+                    if s {
+                        let c = tab.cursor;
+                        tab.select_range(c, n, true);
+                    }
+                    tab.set_cursor(n)
+                }
+                (Key::Enter, false, false, false) => {
+                    let r = tab.cursor;
+                    actions.push(Action::Open { p: self.active, row: r })
+                }
+                (Key::Enter, false, false, true) => actions.push(Action::Properties),
+                (Key::Backspace, false, false, false) | (Key::PageUp, true, false, false) => {
+                    actions.push(Action::Up(self.active))
+                }
+                (Key::PageDown, true, false, false) => {
+                    let r = tab.cursor;
+                    actions.push(Action::Open { p: self.active, row: r })
+                }
+                (Key::ArrowLeft, false, false, true) => actions.push(Action::History(self.active, -1)),
+                (Key::ArrowRight, false, false, true) => actions.push(Action::History(self.active, 1)),
+                (Key::Tab, false, false, false) => actions.push(Action::SetActive(self.other())),
+                (Key::Tab, true, s, false) => {
+                    let p = &mut self.panels[self.active];
+                    let n = p.tabs.len();
+                    let t = if s { (p.active + n - 1) % n } else { (p.active + 1) % n };
+                    actions.push(Action::SelectTab { p: self.active, t });
+                }
+                (Key::Insert, false, false, false) => {
+                    let c = tab.cursor;
+                    tab.toggle_select(c);
+                    tab.move_cursor(1);
+                }
+                (Key::Space, false, false, false) => {
+                    let c = tab.cursor;
+                    tab.toggle_select(c);
+                    if let Some(e) = tab.current()
+                        && e.is_dir
+                        && !e.is_parent
+                    {
+                        fsutil::spawn_dir_size(e.path.clone(), self.sizes.clone(), ctx.clone());
+                    }
+                }
+                (Key::F2, false, false, false) | (Key::F6, false, true, false) => actions.push(Action::Rename),
+                (Key::F3, false, false, false) => actions.push(Action::View),
+                (Key::F4, false, false, false) => actions.push(Action::Edit),
+                (Key::F5, false, false, false) => actions.push(Action::Copy),
+                (Key::F6, false, false, false) => actions.push(Action::Move),
+                (Key::F7, false, false, false) => actions.push(Action::Mkdir),
+                (Key::F8, false, s, false) | (Key::Delete, false, s, false) => actions.push(Action::Delete(s)),
+                (Key::A, true, false, false) => actions.push(Action::SelectAll(true)),
+                (Key::A, true, true, false) => actions.push(Action::SelectAll(false)),
+                (Key::I, true, false, false) => actions.push(Action::Invert),
+                (Key::T, true, false, false) => actions.push(Action::NewTab(self.active)),
+                (Key::W, true, false, false) => {
+                    let t = self.panels[self.active].active;
+                    actions.push(Action::CloseTab { p: self.active, t })
+                }
+                (Key::R, true, false, false) | (Key::F5, true, false, false) => actions.push(Action::Refresh),
+                (Key::H, true, false, false) => {
+                    self.cfg.show_hidden = !self.cfg.show_hidden;
+                    actions.push(Action::Refresh);
+                    actions.push(Action::Dirty);
+                }
+                (Key::U, true, false, false) => actions.push(Action::SwapPanels),
+                (Key::F, true, false, false) => actions.push(Action::Filter),
+                (Key::D, true, false, false) => actions.push(Action::AddHot),
+                (Key::O, true, false, false) => {
+                    if let Some(e) = tab.current()
+                        && e.is_dir
+                    {
+                        actions.push(Action::NavigateOther(e.path.clone()));
+                    }
+                }
+                (Key::Equals, true, false, false) => actions.push(Action::Equalize),
+                (Key::C, true, true, false) => actions.push(Action::CopyPathText),
+                (Key::C, true, false, false) => actions.push(Action::ClipCopy(false)),
+                (Key::X, true, false, false) => actions.push(Action::ClipCopy(true)),
+                (Key::V, true, false, false) => actions.push(Action::ClipPaste),
+                (Key::L, true, false, false) => {
+                    tab.path_edit = Some(tab.path.display().to_string());
+                }
+                (Key::Backslash, true, false, false) => {
+                    let root = fsutil::drive_root(&tab.path);
+                    actions.push(Action::Navigate { p: self.active, path: root });
+                }
+                (Key::Escape, false, false, false) => {
+                    if tab.filter_open || !tab.filter.is_empty() {
+                        tab.filter.clear();
+                        tab.filter_open = false;
+                        tab.rebuild_view(None);
+                    }
+                    self.qsearch.clear();
+                }
+                (k, true, false, false) if digit(k).is_some() => {
+                    let d = digit(k).unwrap();
+                    if d == 0 {
+                        actions.push(Action::Highlight(None));
+                    } else if d <= PALETTE.len() {
+                        actions.push(Action::Highlight(Some(PALETTE[d - 1].1)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = hidden;
+        // Tìm nhanh: gõ chữ để nhảy tới file
+        if !texts.is_empty() && !ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command) {
+            if self.qsearch_t.elapsed().as_millis() > 1200 {
+                self.qsearch.clear();
+            }
+            for t in texts {
+                if t == " " {
+                    continue;
+                }
+                self.qsearch.push_str(&t);
+            }
+            self.qsearch_t = Instant::now();
+            let q = self.qsearch.to_lowercase();
+            if !q.is_empty() {
+                let tab = self.tab_mut();
+                if let Some(pos) = (0..tab.view.len())
+                    .find(|&r| tab.entry_at(r).map(|e| e.name.to_lowercase().starts_with(&q)).unwrap_or(false))
+                {
+                    tab.set_cursor(pos);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Xử lý hành động
+
+    fn apply(&mut self, a: Action, ctx: &egui::Context) {
+        let hidden = self.cfg.show_hidden;
+        match a {
+            Action::SetActive(p) => self.active = p,
+            Action::Click { p, row, mods } => {
+                self.active = p;
+                let tab = self.panels[p].tab_mut();
+                if mods.ctrl || mods.command {
+                    tab.toggle_select(row);
+                    tab.anchor = Some(row);
+                } else if mods.shift {
+                    let a = tab.anchor.unwrap_or(tab.cursor);
+                    tab.select_range(a, row, true);
+                } else {
+                    tab.anchor = Some(row);
+                }
+                tab.cursor = row;
+            }
+            Action::RightClick { p, row } => {
+                self.active = p;
+                self.panels[p].tab_mut().cursor = row;
+            }
+            Action::Open { p, row } => {
+                self.active = p;
+                let Some(e) = self.panels[p].tab().entry_at(row).cloned() else { return };
+                if e.is_parent {
+                    self.apply(Action::Up(p), ctx);
+                } else if e.is_dir {
+                    self.navigate(p, e.path, None, ctx);
+                } else if let Err(err) = open::that_detached(&e.path) {
+                    self.set_status(tf("Không mở được: {}", &[&err]));
+                }
+            }
+            Action::Navigate { p, path } => {
+                self.active = p;
+                self.navigate(p, path, None, ctx);
+            }
+            Action::NavigateNewTab { p, path } => {
+                let mut t = Tab::new(normalize(&path));
+                t.reload(hidden, ctx);
+                let panel = &mut self.panels[p];
+                panel.tabs.insert(panel.active + 1, t);
+                panel.active += 1;
+                self.active = p;
+                self.dirty = true;
+            }
+            Action::NavigateOther(path) => {
+                let o = self.other();
+                self.navigate(o, path, None, ctx);
+            }
+            Action::Up(p) => {
+                let tab = self.panels[p].tab();
+                if let Some(parent) = tab.path.parent() {
+                    let name = fsutil::file_name(&tab.path);
+                    let parent = parent.to_path_buf();
+                    self.navigate(p, parent, Some(name), ctx);
+                }
+            }
+            Action::History(p, d) => self.panels[p].tab_mut().go_history(d, hidden, ctx),
+            Action::Sort { p, key } => {
+                let tab = self.panels[p].tab_mut();
+                if tab.sort == key {
+                    tab.sort_desc = !tab.sort_desc;
+                } else {
+                    tab.sort = key;
+                    tab.sort_desc = matches!(key, SortKey::Size | SortKey::Date);
+                }
+                let keep = tab.current().map(|e| e.name.clone());
+                tab.sort_entries();
+                tab.rebuild_view(keep.as_deref());
+            }
+            Action::SelectTab { p, t } => {
+                let panel = &mut self.panels[p];
+                if t < panel.tabs.len() {
+                    panel.active = t;
+                    let tab = panel.tab_mut();
+                    tab.pending_scroll = Some(tab.scroll_y);
+                    tab.auto_refresh(hidden, ctx);
+                }
+                self.active = p;
+                self.dirty = true;
+            }
+            Action::NewTab(p) => {
+                let path = self.panels[p].tab().path.clone();
+                self.apply(Action::NavigateNewTab { p, path }, ctx);
+            }
+            Action::CloseTab { p, t } => {
+                let panel = &mut self.panels[p];
+                if panel.tabs.len() > 1 && t < panel.tabs.len() {
+                    if panel.tabs[t].locked {
+                        self.set_status(tr("Tab đang khóa – mở khóa trước khi đóng"));
+                        return;
+                    }
+                    panel.tabs.remove(t);
+                    if panel.active >= panel.tabs.len() || panel.active > t {
+                        panel.active = panel.active.saturating_sub(1);
+                    }
+                    let tab = panel.tab_mut();
+                    tab.pending_scroll = Some(tab.scroll_y);
+                    self.dirty = true;
+                }
+            }
+            Action::CloseOtherTabs { p, t } => {
+                let panel = &mut self.panels[p];
+                let keep_key = t;
+                let mut i = 0;
+                panel.tabs.retain(|tab| {
+                    let k = i == keep_key || tab.locked;
+                    i += 1;
+                    k
+                });
+                panel.active = panel.active.min(panel.tabs.len() - 1);
+                self.dirty = true;
+            }
+            Action::DuplicateTab { p, t } => {
+                let src = &self.panels[p].tabs[t];
+                let mut n = Tab::new(src.path.clone());
+                n.color = src.color;
+                n.reload(hidden, ctx);
+                self.panels[p].tabs.insert(t + 1, n);
+                self.panels[p].active = t + 1;
+                self.dirty = true;
+            }
+            Action::RenameTab { p, t } => {
+                let name = self.panels[p].tabs[t].title.clone().unwrap_or_default();
+                self.open_dialog(Dialog::TabRename { p, t, name });
+            }
+            Action::Highlight(color) => {
+                let targets = self.tab().targets();
+                for t in &targets {
+                    let k = path_key(t);
+                    match color {
+                        Some(c) => {
+                            self.cfg.highlights.insert(k, c);
+                        }
+                        None => {
+                            self.cfg.highlights.remove(&k);
+                        }
+                    }
+                }
+                self.dirty = true;
+            }
+            Action::OpenWith(i) => {
+                let Some(app) = self.cfg.open_with.get(i).cloned() else { return };
+                self.run_app(&app.path, &app.args);
+            }
+            Action::OpenDefault => {
+                if let Some(e) = self.tab().current()
+                    && let Err(err) = open::that_detached(&e.path)
+                {
+                    self.set_status(tf("Không mở được: {}", &[&err]));
+                }
+            }
+            Action::ShowInExplorer => {
+                if let Some(e) = self.tab().current() {
+                    platform::show_in_explorer(&e.path);
+                }
+            }
+            Action::Properties => {
+                if let Some(e) = self.tab().current() {
+                    let p = if e.is_parent { self.tab().path.clone() } else { e.path.clone() };
+                    platform::properties(&p);
+                }
+            }
+            Action::CopyPathText => {
+                let t = self.tab().targets();
+                let s = if t.is_empty() {
+                    self.tab().path.display().to_string()
+                } else {
+                    t.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\r\n")
+                };
+                ctx.copy_text(s);
+                self.set_status(tr("Đã chép đường dẫn vào clipboard"));
+            }
+            Action::ClipCopy(cut) => {
+                let t = self.tab().targets();
+                if !t.is_empty() && platform::clipboard_set_files(&t, cut) {
+                    self.set_status(tf("Đã {} {} mục vào clipboard", &[&if cut { tr("cắt") } else { tr("chép") }, &t.len()]));
+                }
+            }
+            Action::ClipPaste => {
+                if let Some((files, cut)) = platform::clipboard_get_files()
+                    && !files.is_empty()
+                {
+                    let dest = self.tab().path.clone();
+                    let kind = if cut { JobKind::Move } else { JobKind::Copy };
+                    self.jobs.push(fsutil::spawn_job(kind, files, dest, Overwrite::RenameNew, ctx.clone()));
+                }
+            }
+            Action::Copy | Action::Move => {
+                let sources = self.tab().targets();
+                if sources.is_empty() {
+                    return;
+                }
+                let kind = if matches!(a, Action::Copy) { JobKind::Copy } else { JobKind::Move };
+                let mut dest = self.panels[self.other()].tab().path.display().to_string();
+                if path_key(Path::new(&dest)) == path_key(&self.tab().path) && sources.len() == 1 {
+                    dest = sources[0].display().to_string();
+                }
+                self.open_dialog(Dialog::CopyMove { kind, sources, dest, overwrite: Overwrite::Skip });
+            }
+            Action::Mkdir => {
+                let name = match self.tab().current() {
+                    Some(e) if !e.is_parent => e.stem().to_string(),
+                    _ => String::new(),
+                };
+                self.open_dialog(Dialog::Mkdir { name: if name.is_empty() { tr("Thư mục mới").into() } else { name } });
+            }
+            Action::Rename => {
+                if let Some(e) = self.tab().current()
+                    && !e.is_parent
+                {
+                    let d = Dialog::Rename { path: e.path.clone(), name: e.name.clone() };
+                    self.open_dialog(d);
+                }
+            }
+            Action::Delete(permanent) => {
+                let sources = self.tab().targets();
+                if sources.is_empty() {
+                    return;
+                }
+                if self.cfg.confirm_delete {
+                    self.open_dialog(Dialog::Delete { sources, permanent });
+                } else {
+                    let k = if permanent { JobKind::DeleteForever } else { JobKind::Trash };
+                    self.jobs.push(fsutil::spawn_job(k, sources, PathBuf::new(), Overwrite::Skip, ctx.clone()));
+                }
+            }
+            Action::View => {
+                self.viewer_open = !self.viewer_open;
+            }
+            Action::Edit => {
+                if let Some(e) = self.tab().current()
+                    && !e.is_dir
+                {
+                    let ed = self.cfg.editor.clone();
+                    self.run_app(&ed, "\"%f\"");
+                }
+            }
+            Action::Refresh => {
+                self.refresh_all(ctx);
+                self.pv.reload();
+            }
+            Action::Quick(i) => {
+                let Some(q) = self.cfg.quick_items.get(i).cloned() else { return };
+                match q.kind {
+                    QuickKind::Folder => {
+                        let p = self.active;
+                        self.navigate(p, PathBuf::from(&q.path), None, ctx);
+                    }
+                    QuickKind::App => self.run_app(&q.path, &q.args),
+                }
+            }
+            Action::QuickRemove(i) => {
+                if i < self.cfg.quick_items.len() {
+                    self.cfg.quick_items.remove(i);
+                    self.dirty = true;
+                }
+            }
+            Action::QuickMove(i, d) => {
+                let j = i as isize + d;
+                if j >= 0 && (j as usize) < self.cfg.quick_items.len() {
+                    self.cfg.quick_items.swap(i, j as usize);
+                    self.dirty = true;
+                }
+            }
+            Action::AddQuickFolder => {
+                let p = self.tab().path.clone();
+                self.cfg.quick_items.push(QuickItem {
+                    name: fsutil::file_name(&p),
+                    path: p.display().to_string(),
+                    kind: QuickKind::Folder,
+                    args: String::new(),
+                });
+                self.dirty = true;
+            }
+            Action::AddQuickApp => {
+                if let Some(f) = pick_program() {
+                    self.cfg.quick_items.push(QuickItem {
+                        name: f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        path: f.display().to_string(),
+                        kind: QuickKind::App,
+                        args: "\"%f\"".into(),
+                    });
+                    self.dirty = true;
+                }
+            }
+            Action::AddHot => {
+                let p = self.tab().path.clone();
+                if !self.cfg.hotlist.iter().any(|h| path_key(Path::new(&h.path)) == path_key(&p)) {
+                    self.cfg.hotlist.push(QuickItem {
+                        name: fsutil::file_name(&p),
+                        path: p.display().to_string(),
+                        kind: QuickKind::Folder,
+                        args: String::new(),
+                    });
+                    self.dirty = true;
+                    self.set_status(tf("Đã thêm vào Yêu thích: {}", &[&p.display()]));
+                }
+            }
+            Action::RemoveHot(i) => {
+                if i < self.cfg.hotlist.len() {
+                    self.cfg.hotlist.remove(i);
+                    self.dirty = true;
+                }
+            }
+            Action::SwapPanels => {
+                let [a, b] = &mut self.panels;
+                std::mem::swap(a, b);
+                self.dirty = true;
+            }
+            Action::Equalize => {
+                let p = self.tab().path.clone();
+                let o = self.other();
+                self.navigate(o, p, None, ctx);
+            }
+            Action::SelectAll(on) => self.tab_mut().select_all(on),
+            Action::Invert => self.tab_mut().invert_selection(),
+            Action::Filter => {
+                let t = self.tab_mut();
+                t.filter_open = !t.filter_open;
+                if !t.filter_open {
+                    t.filter.clear();
+                    t.rebuild_view(None);
+                }
+            }
+            Action::OpenSettings => self.settings_open = true,
+            Action::OpenCmd => {
+                let dir = self.tab().path.clone();
+                let prog = if cfg!(windows) { "cmd.exe" } else { "x-terminal-emulator" };
+                let mut c = std::process::Command::new(prog);
+                c.current_dir(&dir);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    c.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
+                }
+                if let Err(e) = c.spawn() {
+                    self.set_status(tf("Không mở được CMD: {}", &[&e]));
+                }
+            }
+            Action::Dirty => self.dirty = true,
+            Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    fn run_app(&mut self, prog: &str, args: &str) {
+        let tab = self.tab();
+        let cur = tab.current().filter(|e| !e.is_parent).map(|e| e.path.clone());
+        let sel = tab.targets();
+        let dir = tab.path.clone();
+        let a = platform::expand_args(args, cur.as_deref(), &sel, &dir);
+        if let Err(e) = platform::launch(prog, &a, &dir) {
+            self.set_status(tf("Không chạy được {}: {}", &[&prog, &e]));
+        }
+    }
+
+    fn open_dialog(&mut self, d: Dialog) {
+        self.dialog = Some(d);
+        self.dialog_focus = true;
+    }
+
+    // -----------------------------------------------------------------------
+    // Vẽ giao diện
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button(tr("Tệp"), |ui| {
+                if ui.add(egui::Button::new(tr("Tạo thư mục")).shortcut_text("F7")).clicked() {
+                    acts.push(Action::Mkdir);
+                }
+                if ui.add(egui::Button::new(tr("Đổi tên")).shortcut_text("F2")).clicked() {
+                    acts.push(Action::Rename);
+                }
+                if ui.add(egui::Button::new(tr("Sao chép")).shortcut_text("F5")).clicked() {
+                    acts.push(Action::Copy);
+                }
+                if ui.add(egui::Button::new(tr("Di chuyển")).shortcut_text("F6")).clicked() {
+                    acts.push(Action::Move);
+                }
+                if ui.add(egui::Button::new(tr("Xóa vào Thùng rác")).shortcut_text("F8")).clicked() {
+                    acts.push(Action::Delete(false));
+                }
+                if ui.add(egui::Button::new(tr("Xóa vĩnh viễn")).shortcut_text("Shift+Del")).clicked() {
+                    acts.push(Action::Delete(true));
+                }
+                ui.separator();
+                if ui.add(egui::Button::new(tr("Thuộc tính")).shortcut_text("Alt+Enter")).clicked() {
+                    acts.push(Action::Properties);
+                }
+                if ui.button(tr("Mở CMD tại đây")).clicked() {
+                    acts.push(Action::OpenCmd);
+                }
+                ui.separator();
+                if ui.button(tr("Thoát")).clicked() {
+                    acts.push(Action::Exit);
+                }
+            });
+            ui.menu_button(tr("Đánh dấu"), |ui| {
+                if ui.add(egui::Button::new(tr("Chọn tất cả")).shortcut_text("Ctrl+A")).clicked() {
+                    acts.push(Action::SelectAll(true));
+                }
+                if ui.add(egui::Button::new(tr("Bỏ chọn tất cả")).shortcut_text("Ctrl+Shift+A")).clicked() {
+                    acts.push(Action::SelectAll(false));
+                }
+                if ui.add(egui::Button::new(tr("Đảo chọn")).shortcut_text("Ctrl+I")).clicked() {
+                    acts.push(Action::Invert);
+                }
+                if ui.add(egui::Button::new(tr("Lọc theo tên")).shortcut_text("Ctrl+F")).clicked() {
+                    acts.push(Action::Filter);
+                }
+                ui.separator();
+                ui.menu_button(tr("Tô màu đánh dấu"), |ui| highlight_menu(ui, acts));
+            });
+            ui.menu_button("Tab", |ui| {
+                let p = self.active;
+                let t = self.panels[p].active;
+                if ui.add(egui::Button::new(tr("Tab mới")).shortcut_text("Ctrl+T")).clicked() {
+                    acts.push(Action::NewTab(p));
+                }
+                if ui.add(egui::Button::new(tr("Đóng tab")).shortcut_text("Ctrl+W")).clicked() {
+                    acts.push(Action::CloseTab { p, t });
+                }
+                if ui.button(tr("Đổi tên tab…")).clicked() {
+                    acts.push(Action::RenameTab { p, t });
+                }
+                let tab = &mut self.panels[p].tabs[t];
+                if ui.checkbox(&mut tab.locked, tr("Khóa tab")).changed() {
+                    acts.push(Action::Dirty);
+                }
+                ui.menu_button(tr("Màu tab"), |ui| tab_color_menu(ui, tab, acts));
+            });
+            ui.menu_button(tr("Yêu thích"), |ui| {
+                if ui.add(egui::Button::new(tr("★ Thêm thư mục hiện tại")).shortcut_text("Ctrl+D")).clicked() {
+                    acts.push(Action::AddHot);
+                    ui.close();
+                }
+                if !self.cfg.hotlist.is_empty() {
+                    ui.separator();
+                }
+                hotlist_menu(ui, &self.cfg.hotlist, self.active, acts);
+            });
+            ui.menu_button(tr("Hiển thị"), |ui| {
+                if ui.checkbox(&mut self.cfg.show_hidden, tr("Hiện file ẩn  (Ctrl+H)")).changed() {
+                    acts.push(Action::Refresh);
+                    acts.push(Action::Dirty);
+                }
+                if ui.checkbox(&mut self.cfg.show_tree, tr("Cây thư mục")).changed() {
+                    acts.push(Action::Dirty);
+                }
+                if ui.checkbox(&mut self.cfg.tree_follow, tr("Cây tự theo thư mục hiện tại")).changed() {
+                    acts.push(Action::Dirty);
+                }
+                if ui.checkbox(&mut self.cfg.dark_mode, tr("Giao diện tối")).changed() {
+                    apply_style(ui.ctx(), &self.cfg);
+                    acts.push(Action::Dirty);
+                }
+                ui.menu_button("🌐 Ngôn ngữ / Language", |ui| {
+                    if language_picker(ui, &mut self.cfg.language) {
+                        acts.push(Action::Dirty);
+                    }
+                });
+                ui.separator();
+                if ui.add(egui::Button::new(tr("Đổi chỗ 2 khung")).shortcut_text("Ctrl+U")).clicked() {
+                    acts.push(Action::SwapPanels);
+                }
+                if ui.add(egui::Button::new(tr("Khung kia = khung này")).shortcut_text("Ctrl+=")).clicked() {
+                    acts.push(Action::Equalize);
+                }
+                if ui.add(egui::Button::new(tr("Làm mới")).shortcut_text("Ctrl+R")).clicked() {
+                    acts.push(Action::Refresh);
+                }
+            });
+            ui.menu_button(tr("Cấu hình"), |ui| {
+                if ui.button(tr("Cài đặt…")).clicked() {
+                    acts.push(Action::OpenSettings);
+                }
+                if ui.button(tr("Mở thư mục cấu hình")).clicked() {
+                    let p = config::config_path();
+                    if let Some(d) = p.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                        let _ = open::that_detached(d);
+                    }
+                }
+            });
+            ui.menu_button(tr("Trợ giúp"), |ui| {
+                if ui.button(tr("Phím tắt")).clicked() {
+                    self.open_dialog(Dialog::Keys);
+                }
+            });
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if ui.button("⬆").on_hover_text("Lên thư mục cha (Backspace)").clicked() {
+                acts.push(Action::Up(self.active));
+            }
+            if ui.button("⟳").on_hover_text("Làm mới (Ctrl+R)").clicked() {
+                acts.push(Action::Refresh);
+            }
+            if ui.button(">_").on_hover_text("Mở CMD tại thư mục hiện tại").clicked() {
+                acts.push(Action::OpenCmd);
+            }
+            ui.separator();
+            let n = self.cfg.quick_items.len();
+            for (i, q) in self.cfg.quick_items.iter().enumerate() {
+                let icon = match q.kind {
+                    QuickKind::Folder => "📁",
+                    QuickKind::App => "▶",
+                };
+                let r = ui
+                    .button(format!("{icon} {}", q.name))
+                    .on_hover_text(if q.kind == QuickKind::App {
+                        format!("{} {}", q.path, q.args)
+                    } else {
+                        q.path.clone()
+                    });
+                if r.clicked() {
+                    acts.push(Action::Quick(i));
+                }
+                r.context_menu(|ui| {
+                    if ui.button(tr("◀ Sang trái")).clicked() && i > 0 {
+                        acts.push(Action::QuickMove(i, -1));
+                    }
+                    if ui.button(tr("▶ Sang phải")).clicked() && i + 1 < n {
+                        acts.push(Action::QuickMove(i, 1));
+                    }
+                    if ui.button(tr("Sửa…")).clicked() {
+                        acts.push(Action::OpenSettings);
+                        self.settings_tab = SettingsTab::Quick;
+                    }
+                    if ui.button(tr("Xóa khỏi thanh")).clicked() {
+                        acts.push(Action::QuickRemove(i));
+                    }
+                });
+            }
+            ui.menu_button("＋", |ui| {
+                if ui.button(tr("📁 Thêm thư mục hiện tại")).clicked() {
+                    acts.push(Action::AddQuickFolder);
+                }
+                if ui.button(tr("▶ Thêm ứng dụng…")).clicked() {
+                    acts.push(Action::AddQuickApp);
+                }
+                if ui.button(tr("Sửa thanh công cụ…")).clicked() {
+                    acts.push(Action::OpenSettings);
+                    self.settings_tab = SettingsTab::Quick;
+                }
+            });
+        });
+    }
+
+    fn fkey_bar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+        // tiến trình các tác vụ nền
+        let mut remove = Vec::new();
+        for (i, j) in self.jobs.iter().enumerate() {
+            let st = j.state.lock().unwrap();
+            if st.finished {
+                if !st.errors.is_empty() {
+                    self.job_errors = Some(st.errors.clone());
+                }
+                remove.push(i);
+                continue;
+            }
+            let cur = st.current.clone();
+            let txt = if st.total_bytes > 0 {
+                format!("{} / {}", fmt_size(st.done_bytes), fmt_size(st.total_bytes))
+            } else {
+                format!("{} / {}", st.done_files, st.total_files)
+            };
+            drop(st);
+            ui.horizontal(|ui| {
+                ui.label(&j.title);
+                ui.add(egui::ProgressBar::new(j.progress()).desired_width(220.0).text(txt));
+                if ui.button(tr("Hủy")).clicked() {
+                    j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                ui.weak(cur);
+            });
+        }
+        if !remove.is_empty() {
+            for i in remove.into_iter().rev() {
+                self.jobs.remove(i);
+            }
+            acts.push(Action::Refresh);
+        }
+        if let Some(errs) = self.job_errors.clone() {
+            let n = errs.len();
+            ui.horizontal(|ui| {
+                ui.colored_label(Color32::from_rgb(200, 60, 60), tf("Tác vụ vừa xong có {} lỗi/cảnh báo", &[&n]));
+                if ui.button(tr("Xem")).clicked() {
+                    let msg = errs.join("\n");
+                    self.dialog = Some(Dialog::Message(msg));
+                }
+                if ui.button(tr("Bỏ qua")).clicked() {
+                    self.job_errors = None;
+                }
+            });
+        }
+        if let Some((s, t)) = &self.status {
+            if t.elapsed().as_secs() < 6 {
+                ui.weak(s);
+            } else {
+                self.status = None;
+            }
+        }
+        ui.columns(7, |cols| {
+            let items: [(&str, fn() -> Action); 7] = [
+                (tr("F2 Đổi tên"), || Action::Rename),
+                (tr("F3 Xem"), || Action::View),
+                (tr("F4 Sửa"), || Action::Edit),
+                (tr("F5 Sao chép"), || Action::Copy),
+                (tr("F6 Di chuyển"), || Action::Move),
+                (tr("F7 Thư mục mới"), || Action::Mkdir),
+                (tr("F8 Xóa"), || Action::Delete(false)),
+            ];
+            for (c, (label, f)) in cols.iter_mut().zip(items) {
+                if c.add_sized([c.available_width(), 22.0], egui::Button::new(label)).clicked() {
+                    acts.push(f());
+                }
+            }
+        });
+    }
+
+    fn tree_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+        let cur = self.tab().path.clone();
+        let cur_key = path_key(&cur);
+        if self.cfg.tree_follow && self.tree.synced != cur_key {
+            self.tree.synced = cur_key.clone();
+            for a in cur.ancestors().skip(1) {
+                self.tree.expanded.insert(path_key(a));
+            }
+            self.tree.scroll_pending = true;
+        }
+        ui.horizontal(|ui| {
+            ui.strong(tr("Cây thư mục"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("⟳").on_hover_text("Làm mới cây").clicked() {
+                    self.tree.children.clear();
+                }
+                if ui.small_button("⌖").on_hover_text("Tới thư mục hiện tại").clicked() {
+                    self.tree.synced.clear();
+                    self.cfg.tree_follow = true;
+                }
+            });
+        });
+        ui.separator();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(h) = dirs::home_dir() {
+            roots.push(h);
+        }
+        roots.extend(self.drives.iter().cloned());
+        let cur_root = fsutil::drive_root(&cur);
+        if fsutil::is_network(&cur) && !roots.iter().any(|r| path_key(r) == path_key(&cur_root)) {
+            roots.push(cur_root);
+        }
+        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for r in roots {
+                self.tree_node(ui, &r, 0, &cur_key, acts);
+            }
+        });
+        self.tree.scroll_pending = false;
+    }
+
+    fn tree_node(&mut self, ui: &mut egui::Ui, path: &Path, depth: usize, cur_key: &str, acts: &mut Vec<Action>) {
+        let key = path_key(path);
+        let expanded = self.tree.expanded.contains(&key);
+        let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(160.0), row_h), Sense::click());
+        let is_cur = key == cur_key;
+        let vis = ui.visuals();
+        if is_cur {
+            ui.painter().rect_filled(rect, 2.0, vis.selection.bg_fill);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, 2.0, vis.widgets.hovered.bg_fill);
+        }
+        let x0 = rect.min.x + 4.0 + depth as f32 * 14.0;
+        let arrow_rect = Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0));
+        let col = if is_cur { vis.selection.stroke.color } else { vis.text_color() };
+        paint_triangle(ui.painter(), arrow_rect, expanded, col);
+        paint_folder(ui.painter(), Pos2::new(x0 + 16.0, rect.center().y), depth == 0);
+        let name = if depth == 0 {
+            if dirs::home_dir().map(|h| path_key(&h) == key).unwrap_or(false) {
+                format!("🏠 {}", fsutil::file_name(path))
+            } else {
+                path.display().to_string()
+            }
+        } else {
+            fsutil::file_name(path)
+        };
+        ui.painter().text(
+            Pos2::new(x0 + 34.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::TextStyle::Body.resolve(ui.style()),
+            col,
+        );
+        if is_cur && self.tree.scroll_pending {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+        let ptr = resp.interact_pointer_pos();
+        if resp.clicked() {
+            if ptr.map(|p| arrow_rect.expand(3.0).contains(p)).unwrap_or(false) {
+                self.toggle_tree(&key, path);
+            } else {
+                acts.push(Action::Navigate { p: self.active, path: path.to_path_buf() });
+            }
+        }
+        if resp.double_clicked() {
+            self.toggle_tree(&key, path);
+        }
+        resp.context_menu(|ui| {
+            if ui.button(tr("Mở trong tab mới")).clicked() {
+                acts.push(Action::NavigateNewTab { p: self.active, path: path.to_path_buf() });
+            }
+            if ui.button(tr("Mở ở khung kia")).clicked() {
+                acts.push(Action::NavigateOther(path.to_path_buf()));
+            }
+            if ui.button(tr("Mở trong Explorer")).clicked() {
+                let _ = open::that_detached(path);
+            }
+        });
+        if expanded {
+            if !self.tree.children.contains_key(&key) {
+                let c = fsutil::list_subdirs(path, self.cfg.show_hidden);
+                self.tree.children.insert(key.clone(), c);
+            }
+            let kids = self.tree.children.get(&key).cloned().unwrap_or_default();
+            for k in kids {
+                self.tree_node(ui, &k, depth + 1, cur_key, acts);
+            }
+        }
+    }
+
+    fn toggle_tree(&mut self, key: &str, _path: &Path) {
+        if !self.tree.expanded.remove(key) {
+            self.tree.expanded.insert(key.to_string());
+            self.tree.children.remove(key); // đọc lại khi mở
+        }
+    }
+
+    fn panels_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+        let avail = ui.available_rect_before_wrap();
+        let split_h = 6.0;
+        let h = avail.height() - split_h;
+        let top_h = (h * self.cfg.split_frac).clamp(100.0_f32.min(h / 2.0), (h - 100.0).max(h / 2.0));
+        let top_rect = Rect::from_min_size(avail.min, Vec2::new(avail.width(), top_h));
+        let split_rect = Rect::from_min_size(Pos2::new(avail.min.x, top_rect.max.y), Vec2::new(avail.width(), split_h));
+        let bot_rect = Rect::from_min_max(Pos2::new(avail.min.x, split_rect.max.y), avail.max);
+
+        for (p, r) in [(0usize, top_rect), (1usize, bot_rect)] {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r).id_salt(("panel", p)), |ui| {
+                ui.set_clip_rect(r.intersect(ui.clip_rect()));
+                self.file_panel(ui, p, r, acts);
+            });
+        }
+        let sr = ui.interact(split_rect, ui.make_persistent_id("splitter"), Sense::drag());
+        if sr.hovered() || sr.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        if sr.dragged() && h > 0.0 {
+            self.cfg.split_frac = (self.cfg.split_frac + sr.drag_delta().y / h).clamp(0.1, 0.9);
+        }
+        if sr.drag_stopped() {
+            self.dirty = true;
+        }
+        if sr.double_clicked() {
+            self.cfg.split_frac = 0.5;
+        }
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        ui.painter().hline(split_rect.x_range(), split_rect.center().y, stroke);
+        ui.allocate_rect(avail, Sense::hover());
+    }
+
+    fn file_panel(&mut self, ui: &mut egui::Ui, p: usize, rect: Rect, acts: &mut Vec<Action>) {
+        let is_active = self.active == p;
+        if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) && !is_active {
+            acts.push(Action::SetActive(p));
+        }
+        let vis = ui.visuals().clone();
+        let cur_path = self.panels[p].tab().path.clone();
+        let cur_root = path_key(&fsutil::drive_root(&cur_path));
+        let space = self.disk_space_cached(&fsutil::drive_root(&cur_path));
+
+        // --- Thanh ổ đĩa
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for d in &self.drives {
+                let label = d.display().to_string();
+                let label = label.trim_end_matches(['\\', '/']);
+                let label = if label.is_empty() { "/" } else { label };
+                let sel = path_key(d) == cur_root;
+                if ui.selectable_label(sel, label).clicked() {
+                    acts.push(Action::Navigate { p, path: d.clone() });
+                }
+            }
+            ui.separator();
+            if let Some((free, total)) = space {
+                ui.weak(tf("{} trống / {}", &[&fmt_size(free), &fmt_size(total)]));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.menu_button("★", |ui| {
+                    if ui.button(tr("★ Thêm thư mục này")).clicked() {
+                        acts.push(Action::SetActive(p));
+                        acts.push(Action::AddHot);
+                    }
+                    ui.separator();
+                    hotlist_menu(ui, &self.cfg.hotlist, p, acts);
+                })
+                .response
+                .on_hover_text("Thư mục yêu thích");
+                if ui.small_button("~").on_hover_text("Thư mục người dùng").clicked()
+                    && let Some(h) = dirs::home_dir()
+                {
+                    acts.push(Action::Navigate { p, path: h });
+                }
+                if ui.small_button("..").on_hover_text("Thư mục cha").clicked() {
+                    acts.push(Action::Up(p));
+                }
+                if ui.small_button("\\").on_hover_text("Gốc ổ đĩa").clicked() {
+                    acts.push(Action::Navigate { p, path: fsutil::drive_root(&cur_path) });
+                }
+                if ui.small_button("<").on_hover_text("Quay lại (Alt+←)").clicked() {
+                    acts.push(Action::History(p, -1));
+                }
+            });
+        });
+
+        // --- Thanh tab
+        let panel = &mut self.panels[p];
+        let n_tabs = panel.tabs.len();
+        let active_tab = panel.active;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+            for (t, tab) in panel.tabs.iter_mut().enumerate() {
+                let selected = t == active_tab;
+                let mut text = tab.label();
+                if tab.locked {
+                    text = format!("🔒{text}");
+                }
+                let mut rt = RichText::new(text);
+                if selected {
+                    rt = rt.strong();
+                }
+                let fill = match tab.color {
+                    Some(c) => {
+                        rt = rt.color(contrast(c));
+                        c32(c)
+                    }
+                    None => {
+                        if selected {
+                            vis.extreme_bg_color
+                        } else {
+                            vis.widgets.inactive.weak_bg_fill
+                        }
+                    }
+                };
+                let stroke = if selected {
+                    Stroke::new(2.0, if is_active { vis.selection.bg_fill } else { vis.widgets.active.bg_stroke.color })
+                } else {
+                    Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color)
+                };
+                let r = ui.add(egui::Button::new(rt).fill(fill).stroke(stroke).min_size(Vec2::new(60.0, 20.0)));
+                let r = r.on_hover_text(tab.path.display().to_string());
+                if r.clicked() {
+                    acts.push(Action::SelectTab { p, t });
+                }
+                if r.middle_clicked() || (r.double_clicked() && n_tabs > 1) {
+                    acts.push(Action::CloseTab { p, t });
+                }
+                r.context_menu(|ui| {
+                    ui.label(RichText::new(tr("Màu tab")).strong());
+                    tab_color_menu(ui, tab, acts);
+                    ui.separator();
+                    if ui.checkbox(&mut tab.locked, tr("Khóa tab")).changed() {
+                        acts.push(Action::Dirty);
+                    }
+                    if ui.button(tr("Đổi tên tab…")).clicked() {
+                        acts.push(Action::RenameTab { p, t });
+                        ui.close();
+                    }
+                    if ui.button(tr("Nhân bản tab")).clicked() {
+                        acts.push(Action::DuplicateTab { p, t });
+                        ui.close();
+                    }
+                    if ui.button(tr("Đóng tab")).clicked() {
+                        acts.push(Action::CloseTab { p, t });
+                        ui.close();
+                    }
+                    if ui.button(tr("Đóng các tab khác")).clicked() {
+                        acts.push(Action::CloseOtherTabs { p, t });
+                        ui.close();
+                    }
+                });
+            }
+            if ui.small_button("+").on_hover_text("Tab mới (Ctrl+T)").clicked() {
+                acts.push(Action::NewTab(p));
+            }
+        });
+
+        // --- Thanh đường dẫn
+        let tab = panel.tab_mut();
+        let path_fill = if is_active { vis.selection.bg_fill } else { vis.widgets.inactive.bg_fill };
+        let path_text_col = if is_active { vis.selection.stroke.color } else { vis.text_color() };
+        egui::Frame::NONE.fill(path_fill).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(edit) = &mut tab.path_edit {
+                let r = ui.add(egui::TextEdit::singleline(edit).desired_width(f32::INFINITY));
+                if !r.has_focus() && !r.lost_focus() {
+                    r.request_focus();
+                }
+                if r.lost_focus() {
+                    if ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let np = PathBuf::from(edit.trim().trim_matches('"'));
+                        acts.push(Action::Navigate { p, path: np });
+                    }
+                    tab.path_edit = None;
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    if tab.loading.is_some() {
+                        ui.spinner();
+                    }
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(tab.path.display().to_string()).color(path_text_col))
+                            .sense(Sense::click())
+                            .truncate(),
+                    );
+                    if r.clicked() {
+                        acts.push(Action::SetActive(p));
+                        tab.path_edit = Some(tab.path.display().to_string());
+                    }
+                    r.on_hover_text("Bấm để sửa đường dẫn (Ctrl+L)");
+                });
+            }
+        });
+
+        // --- Ô lọc
+        if tab.filter_open {
+            ui.horizontal(|ui| {
+                ui.label(tr("Lọc:"));
+                let r = ui.add(egui::TextEdit::singleline(&mut tab.filter).desired_width(f32::INFINITY));
+                if r.changed() {
+                    tab.rebuild_view(None);
+                }
+                if tab.filter.is_empty() && !r.has_focus() {
+                    r.request_focus();
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                    tab.filter.clear();
+                    tab.filter_open = false;
+                    tab.rebuild_view(None);
+                }
+            });
+        }
+
+        // --- Tiêu đề cột
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let row_h = ui.fonts_mut(|f| f.row_height(&font)) + 5.0;
+        tab.row_h = row_h;
+        let full_w = ui.available_width();
+        let ext_w = 60.0;
+        let size_w: f32 = 85.0;
+        let date_w = ui.fonts_mut(|f| f.layout_no_wrap("00/00/0000 00:00".into(), font.clone(), Color32::WHITE).size().x) + 16.0;
+        let size_w = size_w.max(date_w * 0.62);
+        let name_w = (full_w - ext_w - size_w - date_w).max(80.0);
+        let cols = [
+            (tr("Tên"), SortKey::Name, name_w),
+            (tr("Đuôi"), SortKey::Ext, ext_w),
+            (tr("Kích thước"), SortKey::Size, size_w),
+            (tr("Ngày sửa"), SortKey::Date, date_w),
+        ];
+        let (hrect, _) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::hover());
+        ui.painter().rect_filled(hrect, 0.0, vis.widgets.inactive.weak_bg_fill);
+        let mut x = hrect.min.x;
+        for (label, key, w) in cols {
+            let r = Rect::from_min_size(Pos2::new(x, hrect.min.y), Vec2::new(w, row_h));
+            let resp = ui.interact(r, ui.make_persistent_id(("hdr", p, label)), Sense::click());
+            let arrow = if tab.sort == key { if tab.sort_desc { " ▼" } else { " ▲" } } else { "" };
+            ui.painter().with_clip_rect(r).text(
+                Pos2::new(r.min.x + 6.0, r.center().y),
+                egui::Align2::LEFT_CENTER,
+                format!("{label}{arrow}"),
+                font.clone(),
+                vis.strong_text_color(),
+            );
+            ui.painter().vline(r.max.x - 1.0, r.y_range(), vis.widgets.noninteractive.bg_stroke);
+            if resp.clicked() {
+                acts.push(Action::Sort { p, key });
+            }
+            x += w;
+        }
+
+        // --- Danh sách file
+        let status_h = row_h + 10.0;
+        let list_h = (ui.available_height() - status_h).max(row_h);
+        let n = tab.view.len();
+        let mut sa = egui::ScrollArea::vertical()
+            .id_salt(("list", p))
+            .auto_shrink([false, false])
+            .max_height(list_h)
+            .min_scrolled_height(list_h);
+        if let Some(y) = tab.pending_scroll.take() {
+            sa = sa.vertical_scroll_offset(y.max(0.0));
+        }
+        let sizes = self.sizes.lock().unwrap();
+        let cfg = &self.cfg;
+        let text_col = vis.text_color();
+        let sel_col = Color32::from_rgb(220, 40, 40);
+        let out = {
+            let tab_ref: &Tab = tab;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            sa.show_rows(ui, row_h, n, |ui, range| {
+                for row in range {
+                    let Some(e) = tab_ref.entry_at(row) else { continue };
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::click());
+                    let painter = ui.painter();
+                    let is_cur = row == tab_ref.cursor;
+                    let selected = tab_ref.is_selected(e);
+                    let hl = if cfg.highlights.is_empty() { None } else { cfg.highlights.get(&path_key(&e.path)).copied() };
+                    if row % 2 == 1 {
+                        painter.rect_filled(r, 0.0, vis.faint_bg_color);
+                    }
+                    if let Some(c) = hl {
+                        painter.rect_filled(r, 0.0, c32(c));
+                    }
+                    let mut col = match hl {
+                        Some(c) => contrast(c),
+                        None => cfg.rule_color(&e.ext).map(c32).unwrap_or(text_col),
+                    };
+                    if e.hidden && hl.is_none() {
+                        col = col.gamma_multiply(0.55);
+                    }
+                    if is_cur {
+                        if is_active {
+                            painter.rect_filled(r, 0.0, vis.selection.bg_fill);
+                            col = vis.selection.stroke.color;
+                        } else {
+                            painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.0, vis.selection.bg_fill), egui::StrokeKind::Inside);
+                        }
+                    } else if resp.hovered() {
+                        painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.0, vis.widgets.hovered.bg_stroke.color), egui::StrokeKind::Inside);
+                    }
+                    if selected {
+                        col = if is_cur && is_active { Color32::from_rgb(255, 210, 90) } else { sel_col };
+                    }
+                    let font = if selected { egui::FontId::new(font.size, font.family.clone()) } else { font.clone() };
+                    let cy = r.center().y;
+                    let mut x = r.min.x + 4.0;
+                    // biểu tượng
+                    if e.is_parent {
+                        painter.text(Pos2::new(x + 7.0, cy), egui::Align2::CENTER_CENTER, "⬆", font.clone(), Color32::from_rgb(40, 160, 60));
+                    } else if e.is_dir {
+                        paint_folder(painter, Pos2::new(x + 7.0, cy), false);
+                    } else {
+                        paint_file(painter, Pos2::new(x + 7.0, cy));
+                    }
+                    x += 20.0;
+                    let name = if e.is_dir && !e.is_parent { format!("[{}]", e.name) } else { e.stem().to_string() };
+                    let name_rect = Rect::from_min_max(Pos2::new(x, r.min.y), Pos2::new(r.min.x + name_w - 4.0, r.max.y));
+                    painter.with_clip_rect(name_rect).text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, name, font.clone(), col);
+                    if selected {
+                        // chữ đậm giả cho mục được chọn
+                        painter.with_clip_rect(name_rect).text(Pos2::new(x + 0.6, cy), egui::Align2::LEFT_CENTER, if e.is_dir { format!("[{}]", e.name) } else { e.stem().to_string() }, font.clone(), col);
+                    }
+                    let mut cx = r.min.x + name_w;
+                    let ext_rect = Rect::from_min_size(Pos2::new(cx, r.min.y), Vec2::new(ext_w, row_h));
+                    painter.with_clip_rect(ext_rect).text(Pos2::new(cx + 6.0, cy), egui::Align2::LEFT_CENTER, &e.ext, font.clone(), col);
+                    cx += ext_w;
+                    let size_txt = if e.is_parent {
+                        String::new()
+                    } else if e.is_dir {
+                        match sizes.get(&path_key(&e.path)) {
+                            Some(s) => fmt_size(*s),
+                            None => "<DIR>".into(),
+                        }
+                    } else {
+                        fmt_size(e.size)
+                    };
+                    painter.text(Pos2::new(cx + size_w - 8.0, cy), egui::Align2::RIGHT_CENTER, size_txt, font.clone(), col);
+                    cx += size_w;
+                    painter.text(Pos2::new(cx + 6.0, cy), egui::Align2::LEFT_CENTER, fsutil::fmt_time(e.modified), font.clone(), col);
+
+                    let mods = ui.input(|i| i.modifiers);
+                    if resp.clicked() {
+                        acts.push(Action::Click { p, row, mods });
+                    }
+                    if resp.double_clicked() {
+                        acts.push(Action::Open { p, row });
+                    }
+                    if resp.secondary_clicked() {
+                        if !selected {
+                            acts.push(Action::RightClick { p, row });
+                        } else {
+                            acts.push(Action::SetActive(p));
+                        }
+                    }
+                    resp.context_menu(|ui| file_context_menu(ui, p, e, cfg, acts));
+                }
+            })
+        };
+        drop(sizes);
+        let tab = self.panels[p].tab_mut();
+        tab.scroll_y = out.state.clamped_offset().y;
+        tab.view_h = out.inner_rect.height();
+
+        // --- Dòng trạng thái của khung
+        let (files, dirs, total): (usize, usize, u64) = tab.entries.iter().filter(|e| !e.is_parent).fold((0, 0, 0), |a, e| {
+            if e.is_dir { (a.0, a.1 + 1, a.2) } else { (a.0 + 1, a.1, a.2 + e.size) }
+        });
+        let sel: Vec<&fsutil::Entry> = tab.entries.iter().filter(|e| tab.selected.contains(&path_key(&e.path))).collect();
+        let sel_size: u64 = sel.iter().map(|e| e.size).sum();
+        ui.horizontal(|ui| {
+            if let Some(err) = &tab.error {
+                ui.colored_label(Color32::from_rgb(200, 60, 60), tf("Lỗi: {}", &[&err]));
+            } else {
+                ui.weak(tf("Đã chọn {} / {} mục ({} / {}) • {} thư mục, {} file", &[&sel.len(), &(files + dirs), &fmt_size(sel_size), &fmt_size(total), &dirs, &files]));
+            }
+        });
+
+        if is_active {
+            let r = rect.shrink(0.5);
+            ui.painter().with_clip_rect(rect.expand(1.0)).rect_stroke(r, 2.0, Stroke::new(1.5, vis.selection.bg_fill), egui::StrokeKind::Inside);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Hộp thoại
+
+    fn dialogs(&mut self, ctx: &egui::Context, acts: &mut Vec<Action>) {
+        let Some(mut d) = self.dialog.take() else { return };
+        let mut close = false;
+        let focus = std::mem::take(&mut self.dialog_focus);
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+        let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+            ui.set_min_width(460.0);
+            match &mut d {
+                Dialog::CopyMove { kind, sources, dest, overwrite } => {
+                    let verb = if *kind == JobKind::Copy { tr("Sao chép") } else { tr("Di chuyển") };
+                    ui.heading(verb);
+                    if sources.len() == 1 {
+                        ui.label(tf("{} \"{}\" tới:", &[&verb, &fsutil::file_name(&sources[0])]));
+                    } else {
+                        ui.label(tf("{} {} mục tới:", &[&verb, &sources.len()]));
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(dest).desired_width(f32::INFINITY));
+                    if focus {
+                        r.request_focus();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Nếu đã tồn tại:"));
+                        ui.radio_value(overwrite, Overwrite::Skip, tr("Bỏ qua"));
+                        ui.radio_value(overwrite, Overwrite::Overwrite, tr("Ghi đè"));
+                        ui.radio_value(overwrite, Overwrite::RenameNew, tr("Tự đổi tên"));
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new(format!("  {verb}  ")).strong()).clicked() || (enter && r.lost_focus()) {
+                            let dest_p = PathBuf::from(dest.trim().trim_matches('"'));
+                            let dest_p = if dest_p.is_relative() { self.tab().path.join(dest_p) } else { dest_p };
+                            self.jobs.push(fsutil::spawn_job(*kind, sources.clone(), dest_p, *overwrite, ctx.clone()));
+                            self.tab_mut().selected.clear();
+                            close = true;
+                        }
+                        if ui.button(tr("Hủy")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Mkdir { name } => {
+                    ui.heading(tr("Tạo thư mục mới"));
+                    ui.label(format!("Trong: {}", self.tab().path.display()));
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    if focus {
+                        r.request_focus();
+                    }
+                    ui.weak(tr("Có thể nhập đường dẫn nhiều cấp, ví dụ: a\\b\\c"));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Tạo")).clicked() || (enter && r.lost_focus()) {
+                            let p = self.tab().path.join(name.trim());
+                            match std::fs::create_dir_all(&p) {
+                                Ok(()) => {
+                                    let first = Path::new(name.trim())
+                                        .components()
+                                        .next()
+                                        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+                                    let hidden = self.cfg.show_hidden;
+                                    let t = self.tab_mut();
+                                    t.focus_after_load = first;
+                                    t.reload(hidden, ctx);
+                                }
+                                Err(e) => self.set_status(tf("Không tạo được thư mục: {}", &[&e])),
+                            }
+                            close = true;
+                        }
+                        if ui.button(tr("Hủy")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Rename { path, name } => {
+                    ui.heading(tr("Đổi tên"));
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    if focus {
+                        r.request_focus();
+                        // chọn phần tên (không gồm đuôi)
+                        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                            let end = name.rfind('.').filter(|&i| i > 0 && !path.is_dir()).unwrap_or(name.len());
+                            let end = name[..end].chars().count();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(end),
+                            )));
+                            st.store(ui.ctx(), r.id);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Đổi tên")).clicked() || (enter && r.lost_focus()) {
+                            let np = path.with_file_name(name.trim());
+                            if np != *path {
+                                match std::fs::rename(&*path, &np) {
+                                    Ok(()) => {
+                                        let hidden = self.cfg.show_hidden;
+                                        // giữ màu đánh dấu
+                                        if let Some(c) = self.cfg.highlights.remove(&path_key(path)) {
+                                            self.cfg.highlights.insert(path_key(&np), c);
+                                            self.dirty = true;
+                                        }
+                                        let t = self.tab_mut();
+                                        t.focus_after_load = Some(name.trim().to_string());
+                                        t.reload(hidden, ctx);
+                                    }
+                                    Err(e) => self.set_status(tf("Không đổi tên được: {}", &[&e])),
+                                }
+                            }
+                            close = true;
+                        }
+                        if ui.button(tr("Hủy")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Delete { sources, permanent } => {
+                    ui.heading(if *permanent { tr("Xóa vĩnh viễn") } else { tr("Xóa vào Thùng rác") });
+                    if sources.len() == 1 {
+                        ui.label(tf("Xóa \"{}\"?", &[&fsutil::file_name(&sources[0])]));
+                    } else {
+                        ui.label(tf("Xóa {} mục đã chọn?", &[&sources.len()]));
+                    }
+                    ui.checkbox(permanent, tr("Xóa vĩnh viễn (không vào Thùng rác)"));
+                    ui.horizontal(|ui| {
+                        let b = ui.button(RichText::new(tr("  Xóa  ")).strong());
+                        if focus {
+                            b.request_focus();
+                        }
+                        if b.clicked() || enter {
+                            let k = if *permanent { JobKind::DeleteForever } else { JobKind::Trash };
+                            self.jobs.push(fsutil::spawn_job(k, sources.clone(), PathBuf::new(), Overwrite::Skip, ctx.clone()));
+                            self.tab_mut().selected.clear();
+                            close = true;
+                        }
+                        if ui.button(tr("Hủy")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::TabRename { p, t, name } => {
+                    ui.heading(tr("Đổi tên tab"));
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    if focus {
+                        r.request_focus();
+                    }
+                    ui.weak(tr("Để trống để dùng tên thư mục"));
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() || (enter && r.lost_focus()) {
+                            if let Some(tab) = self.panels[*p].tabs.get_mut(*t) {
+                                tab.title = if name.trim().is_empty() { None } else { Some(name.trim().to_string()) };
+                            }
+                            acts.push(Action::Dirty);
+                            close = true;
+                        }
+                        if ui.button(tr("Hủy")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Message(m) => {
+                    ui.heading(tr("Thông báo"));
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        ui.label(m.as_str());
+                    });
+                    if ui.button("OK").clicked() || enter {
+                        close = true;
+                        self.job_errors = None;
+                    }
+                }
+                Dialog::Keys => {
+                    ui.heading(tr("Phím tắt"));
+                    egui::Grid::new("keys").striped(true).show(ui, |ui| {
+                        for (k, v) in KEYS {
+                            ui.monospace(tr(k));
+                            ui.label(tr(v));
+                            ui.end_row();
+                        }
+                    });
+                    if ui.button(tr("Đóng")).clicked() || enter {
+                        close = true;
+                    }
+                }
+            }
+        });
+        if modal.should_close() || esc {
+            close = true;
+        }
+        if !close {
+            self.dialog = Some(d);
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = true;
+        let mut changed = false;
+        egui::Window::new(tr("Cài đặt"))
+            .open(&mut open)
+            .default_size([620.0, 440.0])
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::General, tr("Chung"));
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Quick, tr("Thanh truy cập nhanh"));
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::OpenWith, tr("Mở bằng…"));
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Colors, tr("Màu theo đuôi file"));
+                    ui.selectable_value(&mut self.settings_tab, SettingsTab::Highlights, tr("File đã tô màu"));
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.settings_tab {
+                    SettingsTab::General => {
+                        changed |= ui.checkbox(&mut self.cfg.show_hidden, tr("Hiện file ẩn / hệ thống")).changed();
+                        changed |= ui.checkbox(&mut self.cfg.confirm_delete, tr("Hỏi lại trước khi xóa")).changed();
+                        changed |= ui.checkbox(&mut self.cfg.tree_follow, tr("Cây thư mục tự theo thư mục hiện tại")).changed();
+                        if ui.checkbox(&mut self.cfg.dark_mode, tr("Giao diện tối")).changed() {
+                            apply_style(ctx, &self.cfg);
+                            changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Ngôn ngữ / Language:");
+                            changed |= language_picker(ui, &mut self.cfg.language);
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Cỡ chữ:"));
+                            if ui.add(egui::Slider::new(&mut self.cfg.font_size, 10.0..=22.0).step_by(1.0)).changed() {
+                                apply_style(ctx, &self.cfg);
+                                changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Trình soạn thảo (F4):"));
+                            changed |= ui.text_edit_singleline(&mut self.cfg.editor).changed();
+                            if ui.button("…").clicked()
+                                && let Some(f) = pick_program()
+                            {
+                                self.cfg.editor = f.display().to_string();
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.weak(tf("File cấu hình: {}", &[&config::config_path().display()]));
+                        if config::is_portable() {
+                            ui.weak(tr("Đang chạy bản portable: cấu hình lưu cạnh file .exe."));
+                        } else {
+                            ui.weak(tr("Mẹo: tạo một file tên \"portable\" (không đuôi) cạnh RCommander.exe để chạy kiểu portable."));
+                        }
+                    }
+                    SettingsTab::Quick => {
+                        ui.weak(tr("Loại Thư mục: bấm để mở trong khung đang chọn. Loại Ứng dụng: chạy chương trình."));
+                        ui.weak(tr("Tham số: %f = file dưới con trỏ, %s = các file đánh dấu, %d = thư mục hiện tại."));
+                        changed |= quick_editor(ui, &mut self.cfg.quick_items, "quick", true);
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("+ Thư mục")).clicked() {
+                                self.cfg.quick_items.push(QuickItem {
+                                    name: tr("Thư mục").into(),
+                                    path: self.panels[self.active].tab().path.display().to_string(),
+                                    kind: QuickKind::Folder,
+                                    args: String::new(),
+                                });
+                                changed = true;
+                            }
+                            if ui.button(tr("+ Ứng dụng")).clicked() {
+                                let f = pick_program();
+                                self.cfg.quick_items.push(QuickItem {
+                                    name: f
+                                        .as_ref()
+                                        .and_then(|f| f.file_stem())
+                                        .map(|s| s.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| tr("Ứng dụng").into()),
+                                    path: f.map(|f| f.display().to_string()).unwrap_or_default(),
+                                    kind: QuickKind::App,
+                                    args: "\"%f\"".into(),
+                                });
+                                changed = true;
+                            }
+                        });
+                        ui.separator();
+                        ui.strong(tr("Thư mục yêu thích (Ctrl+D)"));
+                        changed |= quick_editor(ui, &mut self.cfg.hotlist, "hot", false);
+                    }
+                    SettingsTab::OpenWith => {
+                        ui.weak(tr("Các ứng dụng hiện trong menu chuột phải › Mở bằng. Đuôi file để trống = mọi file."));
+                        let mut del = None;
+                        egui::Grid::new("ow").num_columns(5).striped(true).show(ui, |ui| {
+                            ui.strong(tr("Tên"));
+                            ui.strong(tr("Chương trình"));
+                            ui.strong(tr("Tham số"));
+                            ui.strong(tr("Đuôi file (vd: jpg,png)"));
+                            ui.end_row();
+                            for (i, a) in self.cfg.open_with.iter_mut().enumerate() {
+                                changed |= ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(100.0)).changed();
+                                ui.horizontal(|ui| {
+                                    changed |= ui.add(egui::TextEdit::singleline(&mut a.path).desired_width(180.0)).changed();
+                                    if ui.small_button("…").clicked()
+                                        && let Some(f) = pick_program()
+                                    {
+                                        a.path = f.display().to_string();
+                                        changed = true;
+                                    }
+                                });
+                                changed |= ui.add(egui::TextEdit::singleline(&mut a.args).desired_width(70.0)).changed();
+                                changed |= ui.add(egui::TextEdit::singleline(&mut a.extensions).desired_width(130.0)).changed();
+                                if ui.small_button("✖").clicked() {
+                                    del = Some(i);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        if let Some(i) = del {
+                            self.cfg.open_with.remove(i);
+                            changed = true;
+                        }
+                        if ui.button(tr("+ Thêm ứng dụng")).clicked() {
+                            let f = pick_program();
+                            self.cfg.open_with.push(OpenWithApp {
+                                name: f
+                                    .as_ref()
+                                    .and_then(|f| f.file_stem())
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| tr("Ứng dụng").into()),
+                                path: f.map(|f| f.display().to_string()).unwrap_or_default(),
+                                args: "\"%f\"".into(),
+                                extensions: String::new(),
+                            });
+                            changed = true;
+                        }
+                    }
+                    SettingsTab::Colors => {
+                        ui.weak(tr("Tô màu chữ theo loại file trong danh sách."));
+                        let mut del = None;
+                        egui::Grid::new("cr").num_columns(4).striped(true).show(ui, |ui| {
+                            for (i, r) in self.cfg.color_rules.iter_mut().enumerate() {
+                                changed |= ui.color_edit_button_srgb(&mut r.color).changed();
+                                changed |= ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(110.0)).changed();
+                                changed |= ui.add(egui::TextEdit::singleline(&mut r.extensions).desired_width(300.0)).changed();
+                                if ui.small_button("✖").clicked() {
+                                    del = Some(i);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        if let Some(i) = del {
+                            self.cfg.color_rules.remove(i);
+                            changed = true;
+                        }
+                        if ui.button(tr("+ Thêm quy tắc")).clicked() {
+                            self.cfg.color_rules.push(config::ColorRule {
+                                name: tr("Mới").into(),
+                                extensions: String::new(),
+                                color: [0, 120, 200],
+                            });
+                            changed = true;
+                        }
+                    }
+                    SettingsTab::Highlights => {
+                        ui.weak(tr("Các file/thư mục bạn đã tô màu (chuột phải › Tô màu, hoặc Ctrl+1…8, Ctrl+0 để bỏ)."));
+                        let mut del = None;
+                        let mut goto = None;
+                        for (k, c) in self.cfg.highlights.iter_mut() {
+                            ui.horizontal(|ui| {
+                                changed |= ui.color_edit_button_srgb(c).changed();
+                                if ui.link(k.as_str()).clicked() {
+                                    goto = Some(k.clone());
+                                }
+                                if ui.small_button("✖").clicked() {
+                                    del = Some(k.clone());
+                                }
+                            });
+                        }
+                        if let Some(k) = del {
+                            self.cfg.highlights.remove(&k);
+                            changed = true;
+                        }
+                        if let Some(k) = goto {
+                            let p = PathBuf::from(&k);
+                            if let Some(parent) = p.parent() {
+                                let name = fsutil::file_name(&p);
+                                let a = self.active;
+                                self.navigate(a, parent.to_path_buf(), Some(name), ctx);
+                            }
+                        }
+                        if !self.cfg.highlights.is_empty() && ui.button(tr("Xóa những mục không còn tồn tại")).clicked() {
+                            self.cfg.highlights.retain(|k, _| Path::new(k).exists());
+                            changed = true;
+                        }
+                    }
+                });
+            });
+        if changed {
+            self.dirty = true;
+        }
+        if !open {
+            self.settings_open = false;
+            self.save_config();
+        }
+    }
+
+    fn viewer_window(&mut self, ctx: &egui::Context) {
+        if !self.viewer_open {
+            return;
+        }
+        let mut open = true;
+        let screen = ctx.content_rect();
+        egui::Window::new(tr("Xem (F3 / Esc để đóng)"))
+            .open(&mut open)
+            .default_rect(screen.shrink(40.0))
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap);
+            });
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.viewer_open = false;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let hidden = self.cfg.show_hidden;
+        let mut acts = Vec::new();
+
+        // thăm dò kết quả nền
+        for p in self.panels.iter_mut() {
+            for t in p.tabs.iter_mut() {
+                t.poll();
+            }
+            p.tab_mut().auto_refresh(hidden, &ctx);
+        }
+        self.pv.poll(&ctx);
+        if self.drives_checked.elapsed().as_secs() > 3 {
+            self.drives = fsutil::drives();
+            self.drives_checked = Instant::now();
+        }
+
+        self.handle_keys(&ctx, &mut acts);
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui, &mut acts));
+        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &mut acts));
+        egui::Panel::bottom("fkeys").show(ui, |ui| self.fkey_bar(ui, &mut acts));
+        if self.cfg.show_tree {
+            let r = egui::Panel::left("tree")
+                .resizable(true)
+                .default_size(self.cfg.tree_width)
+                .size_range(120.0..=600.0)
+                .show(ui, |ui| self.tree_ui(ui, &mut acts));
+            let w = r.response.rect.width();
+            if (w - self.cfg.tree_width).abs() > 2.0 {
+                self.cfg.tree_width = w;
+                self.dirty = true;
+            }
+        }
+        let total_w = ctx.content_rect().width();
+        let def_pw = if self.cfg.preview_width > 50.0 { self.cfg.preview_width } else { total_w * 0.5 };
+        let r = egui::Panel::right("preview")
+            .resizable(true)
+            .default_size(def_pw)
+            .size_range(200.0..=(total_w - 300.0).max(250.0))
+            .show(ui, |ui| {
+                if !self.viewer_open {
+                    preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap);
+                } else {
+                    ui.weak(tr("Đang xem trong cửa sổ lớn (F3)"));
+                }
+            });
+        let pw = r.response.rect.width();
+        if (pw - self.preview_w).abs() > 2.0 {
+            if self.preview_w > 0.0 {
+                self.cfg.preview_width = pw;
+                self.dirty = true;
+            }
+            self.preview_w = pw;
+        }
+        egui::CentralPanel::default().show(ui, |ui| self.panels_ui(ui, &mut acts));
+
+        self.dialogs(&ctx, &mut acts);
+        self.settings_window(&ctx);
+        self.viewer_window(&ctx);
+
+        for a in acts {
+            self.apply(a, &ctx);
+        }
+
+        // cập nhật khung xem trước theo mục dưới con trỏ của khung đang chọn
+        let target = self.tab().current().filter(|e| !e.is_parent).map(|e| e.path.clone());
+        self.pv.request(target);
+
+        if self.dirty && self.last_save.elapsed().as_secs() >= 2 {
+            self.save_config();
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_config();
+        }
+        // để tự làm mới thư mục
+        ctx.request_repaint_after(std::time::Duration::from_millis(1600));
+    }
+
+    #[cfg(not(feature = "opengl"))]
+    fn on_exit(&mut self) {
+        self.save_config();
+    }
+
+    #[cfg(feature = "opengl")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_config();
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+const KEYS: &[(&str, &str)] = &[
+    ("Tab", "Chuyển giữa khung trên / dưới"),
+    ("Enter / Double-click", "Mở thư mục hoặc file"),
+    ("Backspace / Ctrl+PgUp", "Lên thư mục cha"),
+    ("Alt+← / Alt+→", "Lùi / tiến lịch sử"),
+    ("Insert / Space", "Đánh dấu (Space trên thư mục: tính dung lượng)"),
+    ("Shift+↑↓, Ctrl+Click, Shift+Click", "Đánh dấu nhiều mục"),
+    ("Ctrl+A / Ctrl+Shift+A / Ctrl+I", "Chọn hết / bỏ chọn / đảo chọn"),
+    ("Gõ chữ", "Tìm nhanh theo tên"),
+    ("Ctrl+F", "Lọc danh sách theo tên"),
+    ("F2 / Shift+F6", "Đổi tên"),
+    ("F3", "Xem file trong cửa sổ lớn"),
+    ("F4", "Sửa bằng trình soạn thảo"),
+    ("F5 / F6", "Sao chép / di chuyển sang khung kia"),
+    ("F7", "Tạo thư mục"),
+    ("F8 / Del, Shift+Del", "Xóa vào Thùng rác, xóa vĩnh viễn"),
+    ("Ctrl+C / Ctrl+X / Ctrl+V", "Chép / cắt / dán file (dùng chung với Explorer)"),
+    ("Ctrl+Shift+C", "Chép đường dẫn"),
+    ("Ctrl+1 … Ctrl+8, Ctrl+0", "Tô màu đánh dấu file, bỏ tô màu"),
+    ("Ctrl+T / Ctrl+W / Ctrl+Tab", "Tab mới / đóng tab / tab kế"),
+    ("Ctrl+D", "Thêm thư mục vào Yêu thích"),
+    ("Ctrl+L", "Sửa đường dẫn"),
+    ("Ctrl+U / Ctrl+=", "Đổi chỗ 2 khung / khung kia = khung này"),
+    ("Ctrl+O", "Mở thư mục dưới con trỏ ở khung kia"),
+    ("Ctrl+R", "Làm mới"),
+    ("Ctrl+H", "Hiện / ẩn file ẩn"),
+    ("Alt+Enter", "Thuộc tính (Properties)"),
+];
+
+fn digit(k: Key) -> Option<usize> {
+    use Key::*;
+    Some(match k {
+        Num0 => 0,
+        Num1 => 1,
+        Num2 => 2,
+        Num3 => 3,
+        Num4 => 4,
+        Num5 => 5,
+        Num6 => 6,
+        Num7 => 7,
+        Num8 => 8,
+        Num9 => 9,
+        _ => return None,
+    })
+}
+
+fn is_our_key(k: Key, m: Modifiers) -> bool {
+    use Key::*;
+    let ctrl = m.ctrl || m.command;
+    match k {
+        ArrowUp | ArrowDown | PageUp | PageDown | Home | End | Enter | Backspace | Tab | Insert | Space | F2 | F3
+        | F4 | F5 | F6 | F7 | F8 | Delete | Escape => true,
+        ArrowLeft | ArrowRight => m.alt,
+        A | I | T | W | R | H | U | F | D | O | Equals | C | X | V | L | Backslash => ctrl,
+        _ => ctrl && digit(k).is_some(),
+    }
+}
+
+fn language_picker(ui: &mut egui::Ui, lang: &mut String) -> bool {
+    let mut changed = false;
+    for (code, label) in [("auto", "Tự động / Auto"), ("vi", "Tiếng Việt"), ("en", "English")] {
+        if ui.radio(lang == code, label).clicked() && lang != code {
+            *lang = code.to_string();
+            crate::i18n::apply(code);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn pick_program() -> Option<PathBuf> {
+    let d = rfd::FileDialog::new().set_title(tr("Chọn chương trình"));
+    let d = if cfg!(windows) { d.add_filter(tr("Chương trình"), &["exe", "bat", "cmd", "com", "lnk"]).add_filter(tr("Tất cả"), &["*"]) } else { d };
+    d.pick_file()
+}
+
+fn highlight_menu(ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    for (i, (name, c)) in PALETTE.iter().enumerate() {
+        let txt = RichText::new(format!("  {}   (Ctrl+{})", tr(name), i + 1)).color(contrast(*c)).background_color(c32(*c));
+        if ui.button(txt).clicked() {
+            acts.push(Action::Highlight(Some(*c)));
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.add(egui::Button::new(tr("Bỏ tô màu")).shortcut_text("Ctrl+0")).clicked() {
+        acts.push(Action::Highlight(None));
+        ui.close();
+    }
+}
+
+fn tab_color_menu(ui: &mut egui::Ui, tab: &mut Tab, acts: &mut Vec<Action>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(200.0);
+        for (name, c) in PALETTE.iter() {
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+            ui.painter().rect_filled(r, 3.0, c32(*c));
+            if tab.color == Some(*c) {
+                ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0, ui.visuals().strong_text_color()), egui::StrokeKind::Outside);
+            }
+            if resp.on_hover_text(tr(name)).clicked() {
+                tab.color = Some(*c);
+                acts.push(Action::Dirty);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut c = tab.color.unwrap_or([200, 200, 200]);
+        if ui.color_edit_button_srgb(&mut c).changed() {
+            tab.color = Some(c);
+            acts.push(Action::Dirty);
+        }
+        ui.label(tr("Màu khác"));
+        if ui.button(tr("Không màu")).clicked() {
+            tab.color = None;
+            acts.push(Action::Dirty);
+        }
+    });
+}
+
+fn hotlist_menu(ui: &mut egui::Ui, hot: &[QuickItem], p: usize, acts: &mut Vec<Action>) {
+    for (i, h) in hot.iter().enumerate() {
+        let r = ui.button(format!("📁 {}", h.name)).on_hover_text(&h.path);
+        if r.clicked() {
+            acts.push(Action::Navigate { p, path: PathBuf::from(&h.path) });
+            ui.close();
+        }
+        r.context_menu(|ui| {
+            if ui.button(tr("Xóa khỏi Yêu thích")).clicked() {
+                acts.push(Action::RemoveHot(i));
+                ui.close();
+            }
+        });
+    }
+}
+
+fn file_context_menu(ui: &mut egui::Ui, p: usize, e: &fsutil::Entry, cfg: &Config, acts: &mut Vec<Action>) {
+    ui.set_min_width(200.0);
+    if e.is_dir {
+        if ui.button(tr("Mở")).clicked() {
+            acts.push(Action::Navigate { p, path: e.path.clone() });
+            ui.close();
+        }
+        if ui.button(tr("Mở trong tab mới")).clicked() {
+            acts.push(Action::NavigateNewTab { p, path: e.path.clone() });
+            ui.close();
+        }
+        if ui.add(egui::Button::new(tr("Mở ở khung kia")).shortcut_text("Ctrl+O")).clicked() {
+            acts.push(Action::NavigateOther(e.path.clone()));
+            ui.close();
+        }
+    } else if ui.button(tr("Mở (ứng dụng mặc định)")).clicked() {
+        acts.push(Action::OpenDefault);
+        ui.close();
+    }
+    let apps: Vec<(usize, &OpenWithApp)> = cfg
+        .open_with
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.extensions.trim().is_empty() || config::ext_in_list(&e.ext, &a.extensions))
+        .collect();
+    if !apps.is_empty() {
+        ui.menu_button(tr("Mở bằng"), |ui| {
+            for (i, a) in apps {
+                if ui.button(&a.name).clicked() {
+                    acts.push(Action::OpenWith(i));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button(tr("Sửa danh sách…")).clicked() {
+                acts.push(Action::OpenSettings);
+                ui.close();
+            }
+        });
+    }
+    ui.separator();
+    ui.menu_button(tr("Tô màu đánh dấu"), |ui| highlight_menu(ui, acts));
+    ui.separator();
+    if ui.add(egui::Button::new(tr("Chép")).shortcut_text("Ctrl+C")).clicked() {
+        acts.push(Action::ClipCopy(false));
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tr("Cắt")).shortcut_text("Ctrl+X")).clicked() {
+        acts.push(Action::ClipCopy(true));
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tr("Dán")).shortcut_text("Ctrl+V")).clicked() {
+        acts.push(Action::ClipPaste);
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tr("Chép đường dẫn")).shortcut_text("Ctrl+Shift+C")).clicked() {
+        acts.push(Action::CopyPathText);
+        ui.close();
+    }
+    ui.separator();
+    if ui.add(egui::Button::new(tr("Đổi tên")).shortcut_text("F2")).clicked() {
+        acts.push(Action::Rename);
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tr("Xóa")).shortcut_text("Del")).clicked() {
+        acts.push(Action::Delete(false));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button(tr("Hiện trong Explorer")).clicked() {
+        acts.push(Action::ShowInExplorer);
+        ui.close();
+    }
+    if ui.add(egui::Button::new(tr("Thuộc tính")).shortcut_text("Alt+Enter")).clicked() {
+        acts.push(Action::Properties);
+        ui.close();
+    }
+}
+
+fn quick_editor(ui: &mut egui::Ui, items: &mut Vec<QuickItem>, id: &str, show_kind: bool) -> bool {
+    let mut changed = false;
+    let mut del = None;
+    let mut swap = None;
+    let n = items.len();
+    egui::Grid::new(id).num_columns(6).striped(true).show(ui, |ui| {
+        ui.strong(tr("Tên"));
+        if show_kind {
+            ui.strong(tr("Loại"));
+        } else {
+            ui.label("");
+        }
+        ui.strong(tr("Đường dẫn / chương trình"));
+        ui.strong(if show_kind { tr("Tham số") } else { "" });
+        ui.label("");
+        ui.end_row();
+        for (i, q) in items.iter_mut().enumerate() {
+            changed |= ui.add(egui::TextEdit::singleline(&mut q.name).desired_width(100.0)).changed();
+            if show_kind {
+                egui::ComboBox::from_id_salt((id, i))
+                    .selected_text(if q.kind == QuickKind::Folder { tr("Thư mục") } else { tr("Ứng dụng") })
+                    .width(80.0)
+                    .show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(&mut q.kind, QuickKind::Folder, tr("Thư mục")).changed();
+                        changed |= ui.selectable_value(&mut q.kind, QuickKind::App, tr("Ứng dụng")).changed();
+                    });
+            } else {
+                ui.label("");
+            }
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut q.path).desired_width(220.0)).changed();
+                if ui.small_button("…").clicked() {
+                    let pick = if q.kind == QuickKind::Folder { rfd::FileDialog::new().pick_folder() } else { pick_program() };
+                    if let Some(f) = pick {
+                        q.path = f.display().to_string();
+                        changed = true;
+                    }
+                }
+            });
+            if show_kind && q.kind == QuickKind::App {
+                changed |= ui.add(egui::TextEdit::singleline(&mut q.args).desired_width(80.0)).changed();
+            } else {
+                ui.label("");
+            }
+            ui.horizontal(|ui| {
+                if ui.small_button("▲").clicked() && i > 0 {
+                    swap = Some((i, i - 1));
+                }
+                if ui.small_button("▼").clicked() && i + 1 < n {
+                    swap = Some((i, i + 1));
+                }
+                if ui.small_button("✖").clicked() {
+                    del = Some(i);
+                }
+            });
+            ui.end_row();
+        }
+    });
+    if let Some((a, b)) = swap {
+        items.swap(a, b);
+        changed = true;
+    }
+    if let Some(i) = del {
+        items.remove(i);
+        changed = true;
+    }
+    changed
+}
+
+fn paint_triangle(p: &egui::Painter, r: Rect, open: bool, col: Color32) {
+    let c = r.center();
+    let s = 3.5;
+    let pts = if open {
+        vec![Pos2::new(c.x - s, c.y - s * 0.6), Pos2::new(c.x + s, c.y - s * 0.6), Pos2::new(c.x, c.y + s * 0.8)]
+    } else {
+        vec![Pos2::new(c.x - s * 0.6, c.y - s), Pos2::new(c.x + s * 0.8, c.y), Pos2::new(c.x - s * 0.6, c.y + s)]
+    };
+    p.add(egui::Shape::convex_polygon(pts, col.gamma_multiply(0.7), Stroke::NONE));
+}
+
+fn paint_folder(p: &egui::Painter, c: Pos2, drive: bool) {
+    let body = Rect::from_center_size(Pos2::new(c.x, c.y + 1.0), Vec2::new(14.0, 10.0));
+    let (fill, edge) = if drive {
+        (Color32::from_rgb(150, 160, 175), Color32::from_rgb(90, 100, 115))
+    } else {
+        (Color32::from_rgb(250, 200, 80), Color32::from_rgb(200, 150, 40))
+    };
+    if !drive {
+        let tab = Rect::from_min_size(Pos2::new(body.min.x, body.min.y - 2.5), Vec2::new(6.0, 3.0));
+        p.rect_filled(tab, 1.0, edge);
+    }
+    p.rect_filled(body, 1.5, fill);
+    p.rect_stroke(body, 1.5, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+}
+
+fn paint_file(p: &egui::Painter, c: Pos2) {
+    let r = Rect::from_center_size(c, Vec2::new(10.0, 13.0));
+    p.rect_filled(r, 1.0, Color32::from_rgb(245, 245, 245));
+    p.rect_stroke(r, 1.0, Stroke::new(1.0, Color32::from_rgb(130, 130, 130)), egui::StrokeKind::Inside);
+    for i in 0..3 {
+        let y = r.min.y + 4.0 + i as f32 * 2.5;
+        p.hline(r.min.x + 2.0..=r.max.x - 2.0, y, Stroke::new(0.8, Color32::from_rgb(170, 170, 170)));
+    }
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let (ui_font, mono) = platform::system_ui_fonts();
+    if let Some(b) = ui_font {
+        ctx.add_font(egui::epaint::text::FontInsert::new(
+            "system-ui",
+            egui::FontData::from_owned(b),
+            vec![egui::epaint::text::InsertFontFamily {
+                family: egui::FontFamily::Proportional,
+                priority: egui::epaint::text::FontPriority::Highest,
+            }],
+        ));
+    }
+    if let Some(b) = mono {
+        ctx.add_font(egui::epaint::text::FontInsert::new(
+            "system-mono",
+            egui::FontData::from_owned(b),
+            vec![egui::epaint::text::InsertFontFamily {
+                family: egui::FontFamily::Monospace,
+                priority: egui::epaint::text::FontPriority::Highest,
+            }],
+        ));
+    }
+}
+
+fn apply_style(ctx: &egui::Context, cfg: &Config) {
+    ctx.set_visuals(if cfg.dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() });
+    let fs = cfg.font_size;
+    ctx.global_style_mut(|s| {
+        use egui::{FontFamily, FontId, TextStyle};
+        s.text_styles = [
+            (TextStyle::Small, FontId::new(fs - 3.0, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(fs, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(fs, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(fs + 5.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(fs - 1.0, FontFamily::Monospace)),
+        ]
+        .into();
+        s.spacing.button_padding = Vec2::new(6.0, 2.0);
+    });
+}

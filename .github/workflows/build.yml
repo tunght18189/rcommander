@@ -1,0 +1,49 @@
+name: Build
+
+# Build bản Windows mỗi lần đẩy code lên main.
+# Đẩy một tag dạng v0.2.0 để tự tạo bản Release kèm file .exe và .zip portable.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test
+
+      - name: Build standard + portable
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: RCommander-windows
+          path: |
+            dist/RCommander.exe
+            dist/RCommander-OpenGL.exe
+            dist/RCommander-*-portable-win64.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/RCommander.exe
+            dist/RCommander-OpenGL.exe
+            dist/RCommander-*-portable-win64.zip
+          generate_release_notes: true

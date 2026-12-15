@@ -1,0 +1,386 @@
+//! Khung xem trước: ảnh, văn bản, hex, thông tin thư mục. Đọc file ở luồng nền.
+
+use crate::i18n::{t, tf};
+use crate::fsutil::{self, fmt_size};
+use eframe::egui;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+
+const TEXT_LIMIT: usize = 512 * 1024;
+const HEX_LIMIT: usize = 16 * 1024;
+const IMAGE_FILE_LIMIT: u64 = 150 * 1024 * 1024;
+const IMAGE_MAX_DIM: u32 = 2560;
+
+const TEXT_EXT: &[&str] = &[
+    "txt", "log", "ini", "cfg", "conf", "json", "xml", "html", "htm", "css", "js", "ts", "md", "csv",
+    "tsv", "bat", "cmd", "ps1", "sh", "py", "rs", "c", "h", "cpp", "hpp", "cs", "java", "go", "php",
+    "sql", "yaml", "yml", "toml", "reg", "inf", "nfo", "srt", "vbs", "lua", "pas", "lpr", "lfm",
+];
+const IMAGE_EXT: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff",
+];
+
+pub enum Loaded {
+    Image { w: u32, h: u32, orig: (u32, u32), rgba: Vec<u8> },
+    Text { text: String, truncated: bool, encoding: &'static str },
+    Hex(String),
+    Folder { dirs: usize, files: usize, size: u64, items: Vec<String>, more: bool },
+    Error(String),
+}
+
+pub struct Result {
+    pub id: u64,
+    pub path: PathBuf,
+    pub data: Loaded,
+}
+
+pub enum Content {
+    Empty,
+    Loading,
+    Image { tex: egui::TextureHandle, orig: (u32, u32) },
+    Text { text: String, truncated: bool, encoding: &'static str },
+    Hex(String),
+    Folder { dirs: usize, files: usize, size: u64, items: Vec<String>, more: bool },
+    Error(String),
+}
+
+struct Slot {
+    req: Option<(u64, PathBuf)>,
+}
+
+pub struct Previewer {
+    slot: Arc<(Mutex<Slot>, Condvar)>,
+    rx: Receiver<Result>,
+    next_id: u64,
+    pub current_id: u64,
+    pub path: Option<PathBuf>,
+    pub content: Content,
+    pub meta: Option<(u64, String, bool)>, // size, modified, is_dir
+    pub fit: bool,
+}
+
+impl Previewer {
+    pub fn new(ctx: egui::Context) -> Self {
+        let slot = Arc::new((Mutex::new(Slot { req: None }), Condvar::new()));
+        let (tx, rx) = channel();
+        let s2 = slot.clone();
+        std::thread::spawn(move || worker(s2, tx, ctx));
+        Self {
+            slot,
+            rx,
+            next_id: 1,
+            current_id: 0,
+            path: None,
+            content: Content::Empty,
+            meta: None,
+            fit: true,
+        }
+    }
+
+    pub fn request(&mut self, path: Option<PathBuf>) {
+        if path.as_ref().map(|p| fsutil::path_key(p)) == self.path.as_ref().map(|p| fsutil::path_key(p)) {
+            return;
+        }
+        self.path = path.clone();
+        self.meta = None;
+        match path {
+            None => {
+                self.content = Content::Empty;
+                self.current_id = 0;
+            }
+            Some(p) => {
+                if let Ok(md) = std::fs::metadata(&p) {
+                    self.meta = Some((md.len(), fsutil::fmt_time(md.modified().ok()), md.is_dir()));
+                }
+                let id = self.next_id;
+                self.next_id += 1;
+                self.current_id = id;
+                self.content = Content::Loading;
+                let (m, cv) = &*self.slot;
+                m.lock().unwrap().req = Some((id, p));
+                cv.notify_one();
+            }
+        }
+    }
+
+    /// Làm mới nội dung đang xem (khi file thay đổi)
+    pub fn reload(&mut self) {
+        let p = self.path.take();
+        self.request(p);
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(r) = self.rx.try_recv() {
+            if r.id != self.current_id {
+                continue;
+            }
+            self.content = match r.data {
+                Loaded::Image { w, h, orig, rgba } => {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                    let tex = ctx.load_texture(
+                        format!("preview-{}", r.path.display()),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    Content::Image { tex, orig }
+                }
+                Loaded::Text { text, truncated, encoding } => Content::Text { text, truncated, encoding },
+                Loaded::Hex(s) => Content::Hex(s),
+                Loaded::Folder { dirs, files, size, items, more } => {
+                    Content::Folder { dirs, files, size, items, more }
+                }
+                Loaded::Error(e) => Content::Error(e),
+            };
+        }
+    }
+}
+
+fn worker(slot: Arc<(Mutex<Slot>, Condvar)>, tx: Sender<Result>, ctx: egui::Context) {
+    let (m, cv) = &*slot;
+    loop {
+        let (id, path) = {
+            let mut g = m.lock().unwrap();
+            while g.req.is_none() {
+                g = cv.wait(g).unwrap();
+            }
+            g.req.take().unwrap()
+        };
+        let data = load(&path);
+        if tx.send(Result { id, path, data }).is_err() {
+            return;
+        }
+        ctx.request_repaint();
+    }
+}
+
+fn load(p: &Path) -> Loaded {
+    let md = match std::fs::metadata(p) {
+        Ok(m) => m,
+        Err(e) => return Loaded::Error(e.to_string()),
+    };
+    if md.is_dir() {
+        return load_folder(p);
+    }
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if IMAGE_EXT.contains(&ext.as_str()) && md.len() <= IMAGE_FILE_LIMIT {
+        match load_image(p) {
+            Ok(l) => return l,
+            Err(e) => return Loaded::Error(tf("Không đọc được ảnh: {}", &[&e])),
+        }
+    }
+    let mut f = match std::fs::File::open(p) {
+        Ok(f) => f,
+        Err(e) => return Loaded::Error(e.to_string()),
+    };
+    let mut buf = Vec::with_capacity(TEXT_LIMIT.min(md.len() as usize + 1));
+    if let Err(e) = (&mut f).take(TEXT_LIMIT as u64).read_to_end(&mut buf) {
+        return Loaded::Error(e.to_string());
+    }
+    let truncated = (buf.len() as u64) < md.len();
+    if let Some((text, encoding)) = decode_text(&buf, TEXT_EXT.contains(&ext.as_str())) {
+        return Loaded::Text { text, truncated, encoding };
+    }
+    Loaded::Hex(hex_dump(&buf[..buf.len().min(HEX_LIMIT)]))
+}
+
+fn decode_text(buf: &[u8], known_text: bool) -> Option<(String, &'static str)> {
+    if buf.starts_with(&[0xFF, 0xFE]) {
+        let u: Vec<u16> = buf[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return Some((String::from_utf16_lossy(&u), "UTF-16 LE"));
+    }
+    if buf.starts_with(&[0xFE, 0xFF]) {
+        let u: Vec<u16> = buf[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        return Some((String::from_utf16_lossy(&u), "UTF-16 BE"));
+    }
+    let body = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(buf);
+    let sample = &body[..body.len().min(8192)];
+    if !known_text && sample.contains(&0) {
+        return None;
+    }
+    match std::str::from_utf8(body) {
+        Ok(s) => Some((s.to_string(), "UTF-8")),
+        Err(e) => {
+            // cho phép ký tự bị cắt ở cuối
+            if e.valid_up_to() + 4 >= body.len() && e.valid_up_to() > 0 {
+                return Some((String::from_utf8_lossy(&body[..e.valid_up_to()]).into_owned(), "UTF-8"));
+            }
+            let bad = sample.iter().filter(|&&b| b < 0x09 || (b > 0x0D && b < 0x20)).count();
+            if known_text || bad * 50 < sample.len().max(1) {
+                // Windows-1252/ANSI: hiển thị gần đúng
+                let s: String = body.iter().map(|&b| b as char).collect();
+                Some((s, "ANSI"))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn load_image(p: &Path) -> std::result::Result<Loaded, String> {
+    let img = image::ImageReader::open(p)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map_err(|e| e.to_string())?;
+    let orig = (img.width(), img.height());
+    let img = if img.width() > IMAGE_MAX_DIM || img.height() > IMAGE_MAX_DIM {
+        img.thumbnail(IMAGE_MAX_DIM, IMAGE_MAX_DIM)
+    } else {
+        img
+    };
+    let rgba = img.to_rgba8();
+    Ok(Loaded::Image { w: rgba.width(), h: rgba.height(), orig, rgba: rgba.into_raw() })
+}
+
+fn load_folder(p: &Path) -> Loaded {
+    let rd = match std::fs::read_dir(p) {
+        Ok(r) => r,
+        Err(e) => return Loaded::Error(e.to_string()),
+    };
+    let mut dirs = 0;
+    let mut files = 0;
+    let mut size = 0;
+    let mut items = Vec::new();
+    let mut more = false;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            dirs += 1;
+        } else {
+            files += 1;
+            size += e.metadata().map(|m| m.len()).unwrap_or(0);
+        }
+        if items.len() < 500 {
+            items.push(if is_dir { format!("📁 {name}") } else { format!("    {name}") });
+        } else {
+            more = true;
+        }
+    }
+    items.sort_by_key(|s| (!s.starts_with('📁'), s.to_lowercase()));
+    Loaded::Folder { dirs, files, size, items, more }
+}
+
+fn hex_dump(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 4);
+    for (i, chunk) in b.chunks(16).enumerate() {
+        s.push_str(&format!("{:08X}  ", i * 16));
+        for j in 0..16 {
+            match chunk.get(j) {
+                Some(x) => s.push_str(&format!("{x:02X} ")),
+                None => s.push_str("   "),
+            }
+            if j == 7 {
+                s.push(' ');
+            }
+        }
+        s.push(' ');
+        for &x in chunk {
+            s.push(if (0x20..0x7F).contains(&x) { x as char } else { '.' });
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// Vẽ nội dung xem trước vào ui
+pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool) {
+    let Some(path) = pv.path.clone() else {
+        ui.centered_and_justified(|ui| ui.weak(t("Chọn một file để xem trước")));
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.strong(fsutil::file_name(&path));
+    });
+    ui.horizontal_wrapped(|ui| {
+        if let Some((size, ref m, is_dir)) = pv.meta {
+            if !is_dir {
+                ui.weak(format!("{} ({} byte)", fmt_size(size), fsutil::fmt_bytes_grouped(size)));
+                ui.weak("•");
+            }
+            ui.weak(m);
+        }
+        match &pv.content {
+            Content::Image { orig, .. } => {
+                ui.weak(format!("• {} × {}", orig.0, orig.1));
+                ui.separator();
+                ui.checkbox(&mut pv.fit, t("Vừa khung"));
+            }
+            Content::Text { encoding, truncated, .. } => {
+                ui.weak(format!("• {encoding}"));
+                if *truncated {
+                    ui.weak(t("• (chỉ hiện 512 KB đầu)"));
+                }
+                ui.separator();
+                ui.checkbox(wrap, t("Ngắt dòng"));
+            }
+            _ => {}
+        }
+    });
+    ui.separator();
+    match &pv.content {
+        Content::Empty => {}
+        Content::Loading => {
+            ui.centered_and_justified(|ui| ui.spinner());
+        }
+        Content::Error(e) => {
+            ui.colored_label(egui::Color32::from_rgb(200, 60, 60), e);
+        }
+        Content::Image { tex, .. } => {
+            let size = tex.resolution_vec2();
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                let avail = ui.available_size();
+                let scale = if pv.fit {
+                    (avail.x / size.x).min(avail.y / size.y).min(1.0)
+                } else {
+                    1.0
+                };
+                let s = size * scale;
+                ui.centered_and_justified(|ui| {
+                    ui.add(egui::Image::new((tex.id(), s)).fit_to_exact_size(s));
+                });
+            });
+        }
+        Content::Text { text, .. } => {
+            let w = *wrap;
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                let mut t = text.as_str();
+                let te = egui::TextEdit::multiline(&mut t)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(if w { ui.available_width() } else { f32::INFINITY })
+                    .frame(egui::Frame::NONE);
+                ui.add(te);
+            });
+        }
+        Content::Hex(h) => {
+            ui.weak(t("File nhị phân – hiển thị 16 KB đầu dạng hex"));
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                let mut t = h.as_str();
+                ui.add(
+                    egui::TextEdit::multiline(&mut t)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .frame(egui::Frame::NONE),
+                );
+            });
+        }
+        Content::Folder { dirs, files, size, items, more } => {
+            ui.label(tf("{} thư mục, {} file ({})", &[&dirs, &files, &fmt_size(*size)]));
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                for it in items {
+                    ui.label(it);
+                }
+                if *more {
+                    ui.weak("…");
+                }
+            });
+        }
+    }
+}

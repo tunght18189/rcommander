@@ -1,0 +1,432 @@
+//! Dữ liệu của tab và khung duyệt file (không chứa mã vẽ giao diện)
+
+use crate::config::{Rgb, TabSave};
+use crate::fsutil::{self, Entry, path_key};
+use eframe::egui;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Instant, SystemTime};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SortKey {
+    Name,
+    Ext,
+    Size,
+    Date,
+}
+
+type LoadResult = std::io::Result<Vec<Entry>>;
+
+pub struct Tab {
+    pub path: PathBuf,
+    pub entries: Vec<Entry>,
+    /// chỉ số các mục hiển thị (sau khi lọc)
+    pub view: Vec<usize>,
+    pub cursor: usize,
+    pub selected: HashSet<String>,
+    pub sort: SortKey,
+    pub sort_desc: bool,
+    pub color: Option<Rgb>,
+    pub title: Option<String>,
+    pub locked: bool,
+    pub filter: String,
+    pub filter_open: bool,
+    pub history: Vec<PathBuf>,
+    pub hist_pos: usize,
+    pub error: Option<String>,
+    pub loading: Option<Receiver<LoadResult>>,
+    /// tên mục cần đặt con trỏ sau khi tải xong (vd: thư mục vừa thoát ra)
+    pub focus_after_load: Option<String>,
+    pub scroll_y: f32,
+    pub view_h: f32,
+    pub pending_scroll: Option<f32>,
+    pub last_mtime: Option<SystemTime>,
+    pub last_check: Instant,
+    pub path_edit: Option<String>,
+    pub anchor: Option<usize>,
+    pub row_h: f32,
+}
+
+impl Tab {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            history: vec![path.clone()],
+            path,
+            entries: Vec::new(),
+            view: Vec::new(),
+            cursor: 0,
+            selected: HashSet::new(),
+            sort: SortKey::Name,
+            sort_desc: false,
+            color: None,
+            title: None,
+            locked: false,
+            filter: String::new(),
+            filter_open: false,
+            hist_pos: 0,
+            error: None,
+            loading: None,
+            focus_after_load: None,
+            scroll_y: 0.0,
+            view_h: 300.0,
+            pending_scroll: None,
+            last_mtime: None,
+            last_check: Instant::now(),
+            path_edit: None,
+            anchor: None,
+            row_h: ROW_H_HINT,
+        }
+    }
+
+    pub fn from_save(s: &TabSave) -> Self {
+        let mut t = Self::new(PathBuf::from(&s.path));
+        t.color = s.color;
+        t.title = s.title.clone();
+        t.locked = s.locked;
+        t
+    }
+
+    pub fn to_save(&self) -> TabSave {
+        TabSave {
+            path: self.path.to_string_lossy().into_owned(),
+            title: self.title.clone(),
+            color: self.color,
+            locked: self.locked,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        if let Some(t) = &self.title
+            && !t.is_empty()
+        {
+            return t.clone();
+        }
+        let n = fsutil::file_name(&self.path);
+        if n.is_empty() { self.path.to_string_lossy().into_owned() } else { n }
+    }
+
+    /// Bắt đầu đọc thư mục ở luồng nền
+    pub fn reload(&mut self, show_hidden: bool, ctx: &egui::Context) {
+        let (tx, rx) = channel();
+        let p = self.path.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = fsutil::list_dir(&p, show_hidden);
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+        self.loading = Some(rx);
+        self.last_mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        self.last_check = Instant::now();
+    }
+
+    /// Kiểm tra kết quả đọc thư mục. Trả về true nếu vừa tải xong.
+    pub fn poll(&mut self) -> bool {
+        let Some(rx) = &self.loading else { return false };
+        let Ok(r) = rx.try_recv() else { return false };
+        self.loading = None;
+        let keep = self.current().map(|e| e.name.clone());
+        match r {
+            Ok(entries) => {
+                self.entries = entries;
+                self.error = None;
+            }
+            Err(e) => {
+                self.entries.clear();
+                if let Some(p) = self.path.parent() {
+                    self.entries.push(Entry {
+                        name: "..".into(),
+                        path: p.to_path_buf(),
+                        is_dir: true,
+                        is_parent: true,
+                        size: 0,
+                        modified: None,
+                        ext: String::new(),
+                        hidden: false,
+                    });
+                }
+                self.error = Some(e.to_string());
+            }
+        }
+        // bỏ những mục đã chọn không còn tồn tại
+        let names: HashSet<String> = self.entries.iter().map(|e| path_key(&e.path)).collect();
+        self.selected.retain(|k| names.contains(k));
+        self.sort_entries();
+        let target = self.focus_after_load.take().or(keep);
+        self.rebuild_view(target.as_deref());
+        true
+    }
+
+    pub fn sort_entries(&mut self) {
+        let key = self.sort;
+        let desc = self.sort_desc;
+        self.entries.sort_by(|a, b| {
+            use std::cmp::Ordering;
+            if a.is_parent != b.is_parent {
+                return if a.is_parent { Ordering::Less } else { Ordering::Greater };
+            }
+            if a.is_dir != b.is_dir {
+                return if a.is_dir { Ordering::Less } else { Ordering::Greater };
+            }
+            let o = match key {
+                SortKey::Name => natural_cmp(&a.name, &b.name),
+                SortKey::Ext => a.ext.cmp(&b.ext).then_with(|| natural_cmp(&a.name, &b.name)),
+                SortKey::Size => a.size.cmp(&b.size).then_with(|| natural_cmp(&a.name, &b.name)),
+                SortKey::Date => a.modified.cmp(&b.modified).then_with(|| natural_cmp(&a.name, &b.name)),
+            };
+            if desc { o.reverse() } else { o }
+        });
+    }
+
+    pub fn rebuild_view(&mut self, focus_name: Option<&str>) {
+        let f = self.filter.to_lowercase();
+        self.view = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.is_parent || f.is_empty() || e.name.to_lowercase().contains(&f))
+            .map(|(i, _)| i)
+            .collect();
+        if let Some(n) = focus_name
+            && let Some(pos) = self.view.iter().position(|&i| self.entries[i].name.eq_ignore_ascii_case(n))
+        {
+            self.cursor = pos;
+            self.ensure_visible();
+        }
+        if self.cursor >= self.view.len() {
+            self.cursor = self.view.len().saturating_sub(1);
+        }
+    }
+
+    pub fn current(&self) -> Option<&Entry> {
+        self.view.get(self.cursor).map(|&i| &self.entries[i])
+    }
+
+    pub fn entry_at(&self, row: usize) -> Option<&Entry> {
+        self.view.get(row).map(|&i| &self.entries[i])
+    }
+
+    pub fn is_selected(&self, e: &Entry) -> bool {
+        self.selected.contains(&path_key(&e.path))
+    }
+
+    /// Các mục được đánh dấu; nếu không có thì là mục dưới con trỏ (trừ "..")
+    pub fn targets(&self) -> Vec<PathBuf> {
+        let sel: Vec<PathBuf> = self
+            .view
+            .iter()
+            .map(|&i| &self.entries[i])
+            .filter(|e| !e.is_parent && self.is_selected(e))
+            .map(|e| e.path.clone())
+            .collect();
+        if !sel.is_empty() {
+            return sel;
+        }
+        match self.current() {
+            Some(e) if !e.is_parent => vec![e.path.clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn toggle_select(&mut self, row: usize) {
+        if let Some(e) = self.entry_at(row)
+            && !e.is_parent
+        {
+            let k = path_key(&e.path);
+            if !self.selected.remove(&k) {
+                self.selected.insert(k);
+            }
+        }
+    }
+
+    pub fn select_range(&mut self, a: usize, b: usize, on: bool) {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        for r in lo..=hi {
+            if let Some(e) = self.entry_at(r)
+                && !e.is_parent
+            {
+                let k = path_key(&e.path);
+                if on {
+                    self.selected.insert(k);
+                } else {
+                    self.selected.remove(&k);
+                }
+            }
+        }
+    }
+
+    pub fn select_all(&mut self, on: bool) {
+        if on {
+            let n = self.view.len();
+            if n > 0 {
+                self.select_range(0, n - 1, true);
+            }
+        } else {
+            self.selected.clear();
+        }
+    }
+
+    pub fn invert_selection(&mut self) {
+        for r in 0..self.view.len() {
+            self.toggle_select(r);
+        }
+    }
+
+    pub fn set_cursor(&mut self, row: usize) {
+        if self.view.is_empty() {
+            self.cursor = 0;
+            return;
+        }
+        self.cursor = row.min(self.view.len() - 1);
+        self.ensure_visible();
+    }
+
+    pub fn move_cursor(&mut self, delta: isize) {
+        let n = self.view.len() as isize;
+        if n == 0 {
+            return;
+        }
+        let c = (self.cursor as isize + delta).clamp(0, n - 1);
+        self.set_cursor(c as usize);
+    }
+
+    pub fn page_rows(&self) -> isize {
+        ((self.view_h / self.row_h) as isize - 1).max(1)
+    }
+
+    pub fn ensure_visible(&mut self) {
+        let row_h = self.row_h;
+        let top = self.cursor as f32 * row_h;
+        let bottom = top + row_h;
+        if top < self.scroll_y {
+            self.pending_scroll = Some(top);
+        } else if bottom > self.scroll_y + self.view_h {
+            self.pending_scroll = Some(bottom - self.view_h);
+        }
+    }
+
+    /// Chuyển đến thư mục mới (có lưu lịch sử)
+    pub fn go(&mut self, path: PathBuf, focus: Option<String>, show_hidden: bool, ctx: &egui::Context) {
+        let path = normalize(&path);
+        if path_key(&path) != path_key(&self.path) {
+            self.history.truncate(self.hist_pos + 1);
+            self.history.push(path.clone());
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+            self.hist_pos = self.history.len() - 1;
+            self.selected.clear();
+            self.filter.clear();
+            self.filter_open = false;
+            self.cursor = 0;
+            self.scroll_y = 0.0;
+            self.pending_scroll = Some(0.0);
+        }
+        self.path = path;
+        self.focus_after_load = focus;
+        self.reload(show_hidden, ctx);
+    }
+
+    pub fn go_history(&mut self, delta: isize, show_hidden: bool, ctx: &egui::Context) {
+        let np = self.hist_pos as isize + delta;
+        if np < 0 || np as usize >= self.history.len() {
+            return;
+        }
+        self.hist_pos = np as usize;
+        self.path = self.history[self.hist_pos].clone();
+        self.selected.clear();
+        self.cursor = 0;
+        self.pending_scroll = Some(0.0);
+        self.reload(show_hidden, ctx);
+    }
+
+    /// Tự làm mới khi nội dung thư mục thay đổi (chỉ với ổ cục bộ)
+    pub fn auto_refresh(&mut self, show_hidden: bool, ctx: &egui::Context) {
+        if self.loading.is_some() || self.last_check.elapsed().as_millis() < 1500 {
+            return;
+        }
+        self.last_check = Instant::now();
+        if fsutil::is_network(&self.path) {
+            return;
+        }
+        let m = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        if m != self.last_mtime {
+            self.reload(show_hidden, ctx);
+        }
+    }
+}
+
+pub const ROW_H_HINT: f32 = 20.0;
+
+pub fn normalize(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    // "C:" -> "C:\"
+    if cfg!(windows) && s.len() == 2 && s.ends_with(':') {
+        return PathBuf::from(format!("{s}\\"));
+    }
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() { p.to_path_buf() } else { out }
+}
+
+/// So sánh tự nhiên: "file2" < "file10"
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut ai, mut bi) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (ai.peek().copied(), bi.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let mut na = String::new();
+                while let Some(c) = ai.peek().copied().filter(|c| c.is_ascii_digit()) {
+                    na.push(c);
+                    ai.next();
+                }
+                let mut nb = String::new();
+                while let Some(c) = bi.peek().copied().filter(|c| c.is_ascii_digit()) {
+                    nb.push(c);
+                    bi.next();
+                }
+                let ta = na.trim_start_matches('0');
+                let tb = nb.trim_start_matches('0');
+                let o = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let o = x.to_lowercase().cmp(y.to_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                ai.next();
+                bi.next();
+            }
+        }
+    }
+}
+
+pub struct Panel {
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+}
+
+impl Panel {
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+}

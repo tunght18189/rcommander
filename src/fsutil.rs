@@ -1,0 +1,552 @@
+//! Đọc thư mục, ổ đĩa, và các tác vụ sao chép / di chuyển / xóa chạy nền.
+
+use crate::i18n::tf;
+use eframe::egui;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub is_parent: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    /// đuôi file, chữ thường, không có dấu chấm
+    pub ext: String,
+    pub hidden: bool,
+}
+
+impl Entry {
+    /// Tên không kèm đuôi (giống cột Name của Double Commander)
+    pub fn stem(&self) -> &str {
+        if self.is_dir || self.ext.is_empty() {
+            &self.name
+        } else {
+            let n = self.name.len() - self.ext.len() - 1;
+            &self.name[..n]
+        }
+    }
+}
+
+/// Khóa so sánh đường dẫn (Windows không phân biệt hoa thường)
+pub fn path_key(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    let s = s.trim_end_matches(['\\', '/']);
+    let s = if s.is_empty() { "/" } else { s };
+    if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
+}
+
+pub fn is_network(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    s.starts_with("\\\\") || s.starts_with("//")
+}
+
+fn ext_of(name: &str) -> String {
+    match name.rfind('.') {
+        Some(i) if i > 0 && i + 1 < name.len() => name[i + 1..].to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+#[cfg(windows)]
+fn is_hidden(_name: &str, md: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    md.file_attributes() & (HIDDEN | SYSTEM) != 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden(name: &str, _md: &fs::Metadata) -> bool {
+    name.starts_with('.')
+}
+
+pub fn list_dir(path: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    if let Some(parent) = path.parent() {
+        out.push(Entry {
+            name: "..".into(),
+            path: parent.to_path_buf(),
+            is_dir: true,
+            is_parent: true,
+            size: 0,
+            modified: None,
+            ext: String::new(),
+            hidden: false,
+        });
+    }
+    for de in fs::read_dir(path)? {
+        let Ok(de) = de else { continue };
+        let name = de.file_name().to_string_lossy().into_owned();
+        let Ok(mut md) = de.metadata() else { continue };
+        if md.file_type().is_symlink()
+            && let Ok(m2) = fs::metadata(de.path())
+        {
+            md = m2;
+        }
+        let hidden = is_hidden(&name, &md);
+        if hidden && !show_hidden {
+            continue;
+        }
+        let is_dir = md.is_dir();
+        out.push(Entry {
+            ext: if is_dir { String::new() } else { ext_of(&name) },
+            path: de.path(),
+            name,
+            is_dir,
+            is_parent: false,
+            size: if is_dir { 0 } else { md.len() },
+            modified: md.modified().ok(),
+            hidden,
+        });
+    }
+    Ok(out)
+}
+
+/// Danh sách thư mục con (cho cây thư mục)
+pub fn list_subdirs(path: &Path, show_hidden: bool) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = match fs::read_dir(path) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                match fs::metadata(e.path()) {
+                    Ok(md) => md.is_dir() && (show_hidden || !is_hidden(&name, &md)),
+                    Err(_) => false,
+                }
+            })
+            .map(|e| e.path())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    v.sort_by_key(|p| file_name(p).to_lowercase());
+    v
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
+pub fn drives() -> Vec<PathBuf> {
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (0..26)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| PathBuf::from(format!("{}:\\", (b'A' + i as u8) as char)))
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn drives() -> Vec<PathBuf> {
+    vec![PathBuf::from("/")]
+}
+
+/// (dung lượng trống, tổng dung lượng)
+#[cfg(windows)]
+pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    let w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    let mut total = 0u64;
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            w.as_ptr(),
+            &mut free,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some((free, total))
+}
+
+#[cfg(not(windows))]
+pub fn disk_space(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Gốc ổ đĩa của một đường dẫn ("F:\" hoặc "\\server\share")
+pub fn drive_root(p: &Path) -> PathBuf {
+    p.ancestors().last().map(|a| a.to_path_buf()).unwrap_or_else(|| p.to_path_buf())
+}
+
+pub fn fmt_size(n: u64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    format!("{v:.1} {}", U[i])
+}
+
+pub fn fmt_bytes_grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn fmt_time(t: Option<SystemTime>) -> String {
+    match t {
+        Some(t) => {
+            let dt: chrono::DateTime<chrono::Local> = t.into();
+            dt.format("%d/%m/%Y %H:%M").to_string()
+        }
+        None => String::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tính dung lượng thư mục (Space trên thư mục)
+
+pub type SizeCache = Arc<Mutex<HashMap<String, u64>>>;
+
+pub fn dir_size(p: &Path, cancel: &AtomicBool) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else if let Ok(md) = e.metadata() {
+                total += md.len();
+            }
+        }
+    }
+    total
+}
+
+pub fn spawn_dir_size(p: PathBuf, cache: SizeCache, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let never = AtomicBool::new(false);
+        let s = dir_size(&p, &never);
+        cache.lock().unwrap().insert(path_key(&p), s);
+        ctx.request_repaint();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Tác vụ chạy nền
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JobKind {
+    Copy,
+    Move,
+    Trash,
+    DeleteForever,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Overwrite {
+    Overwrite,
+    Skip,
+    RenameNew,
+}
+
+#[derive(Default)]
+pub struct JobState {
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+    pub total_files: u64,
+    pub done_files: u64,
+    pub current: String,
+    pub finished: bool,
+    pub errors: Vec<String>,
+}
+
+pub struct Job {
+    pub kind: JobKind,
+    pub title: String,
+    pub state: Mutex<JobState>,
+    pub cancel: AtomicBool,
+}
+
+impl Job {
+    pub fn progress(&self) -> f32 {
+        let s = self.state.lock().unwrap();
+        if s.total_bytes > 0 {
+            s.done_bytes as f32 / s.total_bytes as f32
+        } else if s.total_files > 0 {
+            s.done_files as f32 / s.total_files as f32
+        } else {
+            0.0
+        }
+    }
+}
+
+pub fn spawn_job(
+    kind: JobKind,
+    sources: Vec<PathBuf>,
+    dest: PathBuf,
+    overwrite: Overwrite,
+    ctx: egui::Context,
+) -> Arc<Job> {
+    let title = match kind {
+        JobKind::Copy => tf("Sao chép {} mục → {}", &[&sources.len(), &dest.display()]),
+        JobKind::Move => tf("Di chuyển {} mục → {}", &[&sources.len(), &dest.display()]),
+        JobKind::Trash => tf("Xóa vào Thùng rác {} mục", &[&sources.len()]),
+        JobKind::DeleteForever => tf("Xóa vĩnh viễn {} mục", &[&sources.len()]),
+    };
+    let job = Arc::new(Job {
+        kind,
+        title,
+        state: Mutex::new(JobState::default()),
+        cancel: AtomicBool::new(false),
+    });
+    let j = job.clone();
+    std::thread::spawn(move || {
+        run_job(&j, &sources, &dest, overwrite, &ctx);
+        j.state.lock().unwrap().finished = true;
+        ctx.request_repaint();
+    });
+    job
+}
+
+fn err(job: &Job, msg: String) {
+    job.state.lock().unwrap().errors.push(msg);
+}
+
+fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egui::Context) {
+    match job.kind {
+        JobKind::Trash => {
+            job.state.lock().unwrap().total_files = sources.len() as u64;
+            for s in sources {
+                if job.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                job.state.lock().unwrap().current = s.display().to_string();
+                if let Err(e) = trash::delete(s) {
+                    err(job, format!("{}: {e}", s.display()));
+                }
+                job.state.lock().unwrap().done_files += 1;
+                ctx.request_repaint();
+            }
+        }
+        JobKind::DeleteForever => {
+            job.state.lock().unwrap().total_files = sources.len() as u64;
+            for s in sources {
+                if job.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                job.state.lock().unwrap().current = s.display().to_string();
+                let r = if fs::symlink_metadata(s).map(|m| m.is_dir()).unwrap_or(false) {
+                    fs::remove_dir_all(s)
+                } else {
+                    fs::remove_file(s)
+                };
+                if let Err(e) = r {
+                    err(job, format!("{}: {e}", s.display()));
+                }
+                job.state.lock().unwrap().done_files += 1;
+                ctx.request_repaint();
+            }
+        }
+        JobKind::Copy | JobKind::Move => {
+            // Nếu chỉ có 1 nguồn và đích không phải thư mục có sẵn => đích là tên mới
+            let dest_is_dir = dest.is_dir();
+            let single_rename = sources.len() == 1 && !dest_is_dir;
+            let targets: Vec<(PathBuf, PathBuf)> = sources
+                .iter()
+                .map(|s| {
+                    let t = if single_rename {
+                        dest.to_path_buf()
+                    } else {
+                        dest.join(s.file_name().unwrap_or_default())
+                    };
+                    (s.clone(), t)
+                })
+                .collect();
+
+            // Thử đổi tên trực tiếp khi di chuyển (cùng ổ đĩa) – rất nhanh
+            let mut remaining = Vec::new();
+            for (s, t) in targets {
+                if path_key(&s) == path_key(&t) {
+                    err(job, tf("Nguồn và đích trùng nhau: {}", &[&s.display()]));
+                    continue;
+                }
+                if s.is_dir() && path_key(&t).starts_with(&(path_key(&s) + std::path::MAIN_SEPARATOR_STR)) {
+                    err(job, tf("Không thể chép thư mục vào chính nó: {}", &[&s.display()]));
+                    continue;
+                }
+                let Some(t) = resolve_target(job, &t, ow) else { continue };
+                if job.kind == JobKind::Move && fs::rename(&s, &t).is_ok() {
+                    job.state.lock().unwrap().done_files += 1;
+                    continue;
+                }
+                remaining.push((s, t));
+            }
+            // Tính tổng dung lượng
+            {
+                let mut tot = 0;
+                let mut files = 0;
+                for (s, _) in &remaining {
+                    let (b, f) = tree_size(s);
+                    tot += b;
+                    files += f;
+                }
+                let mut st = job.state.lock().unwrap();
+                st.total_bytes = tot;
+                st.total_files += files;
+            }
+            for (s, t) in remaining {
+                if job.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let ok = copy_tree(job, &s, &t, ow, ctx);
+                if ok && job.kind == JobKind::Move && !job.cancel.load(Ordering::Relaxed) {
+                    let r = if s.is_dir() { fs::remove_dir_all(&s) } else { fs::remove_file(&s) };
+                    if let Err(e) = r {
+                        err(job, tf("Không xóa được nguồn {}: {}", &[&s.display(), &e]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tree_size(p: &Path) -> (u64, u64) {
+    match fs::symlink_metadata(p) {
+        Ok(md) if md.is_dir() => {
+            let mut b = 0;
+            let mut f = 0;
+            if let Ok(rd) = fs::read_dir(p) {
+                for e in rd.flatten() {
+                    let (bb, ff) = tree_size(&e.path());
+                    b += bb;
+                    f += ff;
+                }
+            }
+            (b, f)
+        }
+        Ok(md) => (md.len(), 1),
+        Err(_) => (0, 0),
+    }
+}
+
+/// Xử lý khi file đích đã tồn tại
+fn resolve_target(job: &Job, t: &Path, ow: Overwrite) -> Option<PathBuf> {
+    if !t.exists() {
+        return Some(t.to_path_buf());
+    }
+    match ow {
+        Overwrite::Overwrite => Some(t.to_path_buf()),
+        Overwrite::Skip => {
+            if t.is_dir() {
+                // thư mục: gộp nội dung
+                Some(t.to_path_buf())
+            } else {
+                err(job, tf("Bỏ qua (đã tồn tại): {}", &[&t.display()]));
+                None
+            }
+        }
+        Overwrite::RenameNew => {
+            let parent = t.parent().unwrap_or(Path::new(""));
+            let stem = t.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = t.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+            (1..10000)
+                .map(|i| parent.join(format!("{stem} ({i}){ext}")))
+                .find(|p| !p.exists())
+        }
+    }
+}
+
+fn copy_tree(job: &Job, s: &Path, t: &Path, ow: Overwrite, ctx: &egui::Context) -> bool {
+    let md = match fs::metadata(s) {
+        Ok(m) => m,
+        Err(e) => {
+            err(job, format!("{}: {e}", s.display()));
+            return false;
+        }
+    };
+    if md.is_dir() {
+        if let Err(e) = fs::create_dir_all(t) {
+            err(job, tf("Tạo thư mục {}: {}", &[&t.display(), &e]));
+            return false;
+        }
+        let mut ok = true;
+        match fs::read_dir(s) {
+            Ok(rd) => {
+                for e in rd.flatten() {
+                    if job.cancel.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    let tt = t.join(e.file_name());
+                    let Some(tt) = resolve_target(job, &tt, ow) else {
+                        ok = false;
+                        continue;
+                    };
+                    ok &= copy_tree(job, &e.path(), &tt, ow, ctx);
+                }
+            }
+            Err(e) => {
+                err(job, format!("{}: {e}", s.display()));
+                ok = false;
+            }
+        }
+        ok
+    } else {
+        job.state.lock().unwrap().current = s.display().to_string();
+        match copy_file(job, s, t, ctx) {
+            Ok(()) => {
+                let _ = fs::set_permissions(t, md.permissions());
+                if let Ok(m) = md.modified() {
+                    let _ = fs::File::options().write(true).open(t).and_then(|f| f.set_modified(m));
+                }
+                job.state.lock().unwrap().done_files += 1;
+                true
+            }
+            Err(e) => {
+                err(job, format!("{}: {e}", s.display()));
+                let _ = fs::remove_file(t);
+                false
+            }
+        }
+    }
+}
+
+fn copy_file(job: &Job, s: &Path, t: &Path, ctx: &egui::Context) -> io::Result<()> {
+    let mut r = fs::File::open(s)?;
+    let mut w = fs::File::create(t)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut last = std::time::Instant::now();
+    loop {
+        if job.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other(crate::i18n::t("Đã hủy")));
+        }
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        w.write_all(&buf[..n])?;
+        job.state.lock().unwrap().done_bytes += n as u64;
+        if last.elapsed().as_millis() > 100 {
+            ctx.request_repaint();
+            last = std::time::Instant::now();
+        }
+    }
+    w.flush()?;
+    Ok(())
+}

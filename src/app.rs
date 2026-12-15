@@ -160,6 +160,8 @@ pub struct App {
     /// icon tùy chọn của các nút (ảnh .png/.ico…)
     img_icons: HashMap<String, Option<egui::TextureHandle>>,
     theme_preview: crate::themeui::PreviewState,
+    /// tiêu đề cửa sổ hiện tại (hiện trên taskbar)
+    win_title: String,
 }
 
 fn c32(c: Rgb) -> Color32 {
@@ -242,6 +244,7 @@ impl App {
             focus_search: false,
             img_icons: HashMap::new(),
             theme_preview: Default::default(),
+            win_title: String::new(),
             cfg,
         }
     }
@@ -3155,6 +3158,17 @@ impl eframe::App for App {
         self.host_path = want.map(|p| p.to_path_buf());
         if self.host.update(self.hwnd, want, phys) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
+
+        // tiêu đề cửa sổ / taskbar = tên tab đang mở (giống Explorer)
+        let title = {
+            let label = self.tab().label();
+            let label = if label.trim().is_empty() { self.tab().path.display().to_string() } else { label };
+            if config::is_portable() { format!("{label} - RCommander (Portable)") } else { format!("{label} - RCommander") }
+        };
+        if title != self.win_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.win_title = title;
         }
 
         if self.dirty && self.last_save.elapsed().as_secs() >= 2 {

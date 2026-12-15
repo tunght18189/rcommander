@@ -6,6 +6,7 @@ use crate::fsutil::{self, Job, JobKind, Overwrite, SizeCache, fmt_size, path_key
 use crate::panel::{Panel, SortKey, Tab, normalize};
 use crate::platform;
 use crate::preview::{self, Previewer};
+use crate::winshell::{self, IconCache, PreviewHost};
 use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -63,6 +64,17 @@ enum Action {
     OpenCmd,
     Dirty,
     Exit,
+    TogglePreview,
+    ToggleTree,
+    StartDrag { p: usize, row: usize },
+    QuickWithFiles { i: usize, files: Vec<PathBuf> },
+    DropCopy { files: Vec<PathBuf>, dest: PathBuf, kind: JobKind },
+    DropOnToolbar(Vec<PathBuf>),
+}
+
+/// Đang kéo file từ một khung
+struct DragState {
+    files: Vec<PathBuf>,
 }
 
 enum Dialog {
@@ -115,6 +127,17 @@ pub struct App {
     status: Option<(String, Instant)>,
     job_errors: Option<Vec<String>>,
     preview_w: f32,
+    icons: IconCache,
+    host: PreviewHost,
+    hwnd: Option<winshell::Hwnd>,
+    /// vùng dành cho trình xem của Windows trong khung hình này
+    host_rect: Option<Rect>,
+    host_path: Option<PathBuf>,
+    quick_rects: Vec<(Rect, usize)>,
+    toolbar_rect: Rect,
+    panel_rects: [Rect; 2],
+    drag: Option<DragState>,
+    drop_row: Option<PathBuf>,
 }
 
 fn c32(c: Rgb) -> Color32 {
@@ -129,6 +152,7 @@ fn contrast(c: Rgb) -> Color32 {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        winshell::com_init();
         crate::i18n::apply("auto");
         let cfg = Config::load();
         crate::i18n::apply(&cfg.language);
@@ -172,6 +196,16 @@ impl App {
             status: None,
             job_errors: None,
             preview_w: 0.0,
+            icons: IconCache::new(&ctx),
+            host: PreviewHost::new(),
+            hwnd: None,
+            host_rect: None,
+            host_path: None,
+            quick_rects: Vec::new(),
+            toolbar_rect: Rect::NOTHING,
+            panel_rects: [Rect::NOTHING; 2],
+            drag: None,
+            drop_row: None,
             cfg,
         }
     }
@@ -366,6 +400,8 @@ impl App {
                     }
                 }
                 (Key::Equals, true, false, false) => actions.push(Action::Equalize),
+                (Key::Q, true, false, false) => actions.push(Action::TogglePreview),
+                (Key::F9, false, false, false) => actions.push(Action::ToggleTree),
                 (Key::C, true, true, false) => actions.push(Action::CopyPathText),
                 (Key::C, true, false, false) => actions.push(Action::ClipCopy(false)),
                 (Key::X, true, false, false) => actions.push(Action::ClipCopy(true)),
@@ -706,7 +742,7 @@ impl App {
                         name: f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                         path: f.display().to_string(),
                         kind: QuickKind::App,
-                        args: "\"%f\"".into(),
+                        args: "%s".into(),
                     });
                     self.dirty = true;
                 }
@@ -767,6 +803,74 @@ impl App {
             }
             Action::Dirty => self.dirty = true,
             Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::TogglePreview => {
+                self.cfg.show_preview = !self.cfg.show_preview;
+                self.dirty = true;
+            }
+            Action::ToggleTree => {
+                self.cfg.show_tree = !self.cfg.show_tree;
+                self.dirty = true;
+            }
+            Action::StartDrag { p, row } => {
+                let tab = self.panels[p].tab();
+                let Some(e) = tab.entry_at(row) else { return };
+                if e.is_parent {
+                    return;
+                }
+                let files = if tab.is_selected(e) { tab.targets() } else { vec![e.path.clone()] };
+                self.active = p;
+                self.panels[p].tab_mut().cursor = row;
+                self.drag = Some(DragState { files });
+            }
+            Action::QuickWithFiles { i, files } => {
+                let Some(q) = self.cfg.quick_items.get(i).cloned() else { return };
+                match q.kind {
+                    QuickKind::App => {
+                        let args = if q.args.contains("%s") || q.args.contains("%f") { q.args.clone() } else { format!("{} %s", q.args).trim().to_string() };
+                        let dir = self.tab().path.clone();
+                        self.launch_with(&q.path, &args, files.first().map(|p| p.as_path()), &files, &dir);
+                    }
+                    QuickKind::Folder => {
+                        let kind = if ctx.input(|i| i.modifiers.shift) { JobKind::Move } else { JobKind::Copy };
+                        self.open_dialog(Dialog::CopyMove { kind, sources: files, dest: q.path.clone(), overwrite: Overwrite::Skip });
+                    }
+                }
+            }
+            Action::DropCopy { files, dest, kind } => {
+                let files: Vec<PathBuf> = files.into_iter().filter(|f| path_key(f) != path_key(&dest)).collect();
+                // nhiều file thả cùng lúc có thể đến ở các khung hình liên tiếp: gộp vào hộp thoại đang mở
+                if let Some(Dialog::CopyMove { sources, dest: d, .. }) = &mut self.dialog
+                    && path_key(Path::new(d.as_str())) == path_key(&dest)
+                {
+                    for f in files {
+                        if !sources.contains(&f) {
+                            sources.push(f);
+                        }
+                    }
+                    return;
+                }
+                if !files.is_empty() {
+                    self.open_dialog(Dialog::CopyMove { kind, sources: files, dest: dest.display().to_string(), overwrite: Overwrite::Skip });
+                }
+            }
+            Action::DropOnToolbar(files) => {
+                for f in files {
+                    let is_dir = f.is_dir();
+                    let name = if is_dir {
+                        fsutil::file_name(&f)
+                    } else {
+                        f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+                    };
+                    self.cfg.quick_items.push(QuickItem {
+                        name,
+                        path: f.display().to_string(),
+                        kind: if is_dir { QuickKind::Folder } else { QuickKind::App },
+                        args: if is_dir { String::new() } else { "%s".into() },
+                    });
+                }
+                self.dirty = true;
+                self.set_status(tr("Đã thêm vào thanh công cụ"));
+            }
         }
     }
 
@@ -775,8 +879,12 @@ impl App {
         let cur = tab.current().filter(|e| !e.is_parent).map(|e| e.path.clone());
         let sel = tab.targets();
         let dir = tab.path.clone();
-        let a = platform::expand_args(args, cur.as_deref(), &sel, &dir);
-        if let Err(e) = platform::launch(prog, &a, &dir) {
+        self.launch_with(prog, args, cur.as_deref(), &sel, &dir);
+    }
+
+    fn launch_with(&mut self, prog: &str, args: &str, cur: Option<&Path>, sel: &[PathBuf], dir: &Path) {
+        let a = platform::expand_args(args, cur, sel, dir);
+        if let Err(e) = platform::launch(prog, &a, dir) {
             self.set_status(tf("Không chạy được {}: {}", &[&prog, &e]));
         }
     }
@@ -871,7 +979,13 @@ impl App {
                     acts.push(Action::Refresh);
                     acts.push(Action::Dirty);
                 }
-                if ui.checkbox(&mut self.cfg.show_tree, tr("Cây thư mục")).changed() {
+                if ui.checkbox(&mut self.cfg.show_tree, tr("Cây thư mục  (F9)")).changed() {
+                    acts.push(Action::Dirty);
+                }
+                if ui.checkbox(&mut self.cfg.show_preview, tr("Khung xem trước  (Ctrl+Q)")).changed() {
+                    acts.push(Action::Dirty);
+                }
+                if ui.checkbox(&mut self.cfg.show_icons, tr("Icon file theo Windows")).changed() {
                     acts.push(Action::Dirty);
                 }
                 if ui.checkbox(&mut self.cfg.tree_follow, tr("Cây tự theo thư mục hiện tại")).changed() {
@@ -920,29 +1034,61 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if ui.button("⬆").on_hover_text("Lên thư mục cha (Backspace)").clicked() {
+            if ui.button("⬆").on_hover_text(tr("Lên thư mục cha (Backspace)")).clicked() {
                 acts.push(Action::Up(self.active));
             }
-            if ui.button("⟳").on_hover_text("Làm mới (Ctrl+R)").clicked() {
+            if ui.button("⟳").on_hover_text(tr("Làm mới (Ctrl+R)")).clicked() {
                 acts.push(Action::Refresh);
             }
-            if ui.button(">_").on_hover_text("Mở CMD tại thư mục hiện tại").clicked() {
+            if ui.button(">_").on_hover_text(tr("Mở CMD tại thư mục hiện tại")).clicked() {
                 acts.push(Action::OpenCmd);
+            }
+            if ui
+                .selectable_label(self.cfg.show_tree, format!("🌲 {}", tr("Cây")))
+                .on_hover_text(tr("Bật/tắt cây thư mục (F9)"))
+                .clicked()
+            {
+                acts.push(Action::ToggleTree);
+            }
+            if ui
+                .selectable_label(self.cfg.show_preview, format!("👁 {}", tr("Xem trước")))
+                .on_hover_text(tr("Bật/tắt khung xem trước (Ctrl+Q)"))
+                .clicked()
+            {
+                acts.push(Action::TogglePreview);
             }
             ui.separator();
             let n = self.cfg.quick_items.len();
+            self.quick_rects.clear();
+            let drag_pos = if self.drag.is_some() { ui.ctx().pointer_latest_pos() } else { None };
             for (i, q) in self.cfg.quick_items.iter().enumerate() {
-                let icon = match q.kind {
-                    QuickKind::Folder => "📁",
-                    QuickKind::App => "▶",
+                let tex = match q.kind {
+                    QuickKind::Folder => self.icons.get(Path::new(&q.path), true, ""),
+                    QuickKind::App => {
+                        let exe = platform::resolve_program(&q.path);
+                        let ext = exe.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                        self.icons.get(&exe, false, &ext)
+                    }
                 };
-                let r = ui
-                    .button(format!("{icon} {}", q.name))
-                    .on_hover_text(if q.kind == QuickKind::App {
-                        format!("{} {}", q.path, q.args)
-                    } else {
-                        q.path.clone()
-                    });
+                let btn = match tex {
+                    Some(id) => egui::Button::image_and_text(egui::Image::new((id, Vec2::splat(16.0))), q.name.as_str()),
+                    None => egui::Button::new(format!(
+                        "{} {}",
+                        if q.kind == QuickKind::Folder { "📁" } else { "▶" },
+                        q.name
+                    )),
+                };
+                let r = ui.add(btn).on_hover_text(if q.kind == QuickKind::App {
+                    format!("{} {}\n{}", q.path, q.args, tr("Bấm: mở các file đang chọn bằng ứng dụng này. Có thể kéo file thả vào nút."))
+                } else {
+                    q.path.clone()
+                });
+                if let Some(p) = drag_pos
+                    && r.rect.contains(p)
+                {
+                    ui.painter().rect_stroke(r.rect.expand(1.0), 3.0, Stroke::new(2.0, ui.visuals().selection.bg_fill), egui::StrokeKind::Outside);
+                }
+                self.quick_rects.push((r.rect, i));
                 if r.clicked() {
                     acts.push(Action::Quick(i));
                 }
@@ -1062,10 +1208,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.strong(tr("Cây thư mục"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("⟳").on_hover_text("Làm mới cây").clicked() {
+                if ui.small_button("⟳").on_hover_text(tr("Làm mới cây")).clicked() {
                     self.tree.children.clear();
                 }
-                if ui.small_button("⌖").on_hover_text("Tới thư mục hiện tại").clicked() {
+                if ui.small_button("⌖").on_hover_text(tr("Tới thư mục hiện tại")).clicked() {
                     self.tree.synced.clear();
                     self.cfg.tree_follow = true;
                 }
@@ -1106,7 +1252,18 @@ impl App {
         let arrow_rect = Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0));
         let col = if is_cur { vis.selection.stroke.color } else { vis.text_color() };
         paint_triangle(ui.painter(), arrow_rect, expanded, col);
-        paint_folder(ui.painter(), Pos2::new(x0 + 16.0, rect.center().y), depth == 0);
+        let tex = if self.cfg.show_icons {
+            if depth == 0 { self.icons.get_path(path) } else { self.icons.get(path, true, "") }
+        } else {
+            None
+        };
+        match tex {
+            Some(id) => {
+                let ir = Rect::from_center_size(Pos2::new(x0 + 18.0, rect.center().y), Vec2::splat(16.0));
+                ui.painter().image(id, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            None => paint_folder(ui.painter(), Pos2::new(x0 + 16.0, rect.center().y), depth == 0),
+        }
         let name = if depth == 0 {
             if dirs::home_dir().map(|h| path_key(&h) == key).unwrap_or(false) {
                 format!("🏠 {}", fsutil::file_name(path))
@@ -1237,19 +1394,19 @@ impl App {
                     hotlist_menu(ui, &self.cfg.hotlist, p, acts);
                 })
                 .response
-                .on_hover_text("Thư mục yêu thích");
-                if ui.small_button("~").on_hover_text("Thư mục người dùng").clicked()
+                .on_hover_text(tr("Thư mục yêu thích"));
+                if ui.small_button("~").on_hover_text(tr("Thư mục người dùng")).clicked()
                     && let Some(h) = dirs::home_dir()
                 {
                     acts.push(Action::Navigate { p, path: h });
                 }
-                if ui.small_button("..").on_hover_text("Thư mục cha").clicked() {
+                if ui.small_button("..").on_hover_text(tr("Thư mục cha")).clicked() {
                     acts.push(Action::Up(p));
                 }
-                if ui.small_button("\\").on_hover_text("Gốc ổ đĩa").clicked() {
+                if ui.small_button("\\").on_hover_text(tr("Gốc ổ đĩa")).clicked() {
                     acts.push(Action::Navigate { p, path: fsutil::drive_root(&cur_path) });
                 }
-                if ui.small_button("<").on_hover_text("Quay lại (Alt+←)").clicked() {
+                if ui.small_button("<").on_hover_text(tr("Quay lại (Alt+←)")).clicked() {
                     acts.push(Action::History(p, -1));
                 }
             });
@@ -1322,7 +1479,7 @@ impl App {
                     }
                 });
             }
-            if ui.small_button("+").on_hover_text("Tab mới (Ctrl+T)").clicked() {
+            if ui.small_button("+").on_hover_text(tr("Tab mới (Ctrl+T)")).clicked() {
                 acts.push(Action::NewTab(p));
             }
         });
@@ -1359,7 +1516,7 @@ impl App {
                         acts.push(Action::SetActive(p));
                         tab.path_edit = Some(tab.path.display().to_string());
                     }
-                    r.on_hover_text("Bấm để sửa đường dẫn (Ctrl+L)");
+                    r.on_hover_text(tr("Bấm để sửa đường dẫn (Ctrl+L)"));
                 });
             }
         });
@@ -1436,14 +1593,25 @@ impl App {
         let cfg = &self.cfg;
         let text_col = vis.text_color();
         let sel_col = Color32::from_rgb(220, 40, 40);
+        let icons = &mut self.icons;
+        let show_icons = cfg.show_icons;
+        let drag_pos = if self.drag.is_some() { ui.ctx().pointer_latest_pos() } else { None };
+        let drag_keys: HashSet<String> = self.drag.as_ref().map(|d| d.files.iter().map(|f| path_key(f)).collect()).unwrap_or_default();
+        let mut drop_row: Option<PathBuf> = None;
         let out = {
             let tab_ref: &Tab = tab;
             ui.spacing_mut().item_spacing.y = 0.0;
             sa.show_rows(ui, row_h, n, |ui, range| {
                 for row in range {
                     let Some(e) = tab_ref.entry_at(row) else { continue };
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::click_and_drag());
                     let painter = ui.painter();
+                    let drop_here = e.is_dir
+                        && drag_pos.is_some_and(|dp| r.contains(dp))
+                        && !drag_keys.contains(&path_key(&e.path));
+                    if drop_here {
+                        drop_row = Some(e.path.clone());
+                    }
                     let is_cur = row == tab_ref.cursor;
                     let selected = tab_ref.is_selected(e);
                     let hl = if cfg.highlights.is_empty() { None } else { cfg.highlights.get(&path_key(&e.path)).copied() };
@@ -1477,7 +1645,11 @@ impl App {
                     let cy = r.center().y;
                     let mut x = r.min.x + 4.0;
                     // biểu tượng
-                    if e.is_parent {
+                    let icon_rect = Rect::from_center_size(Pos2::new(x + 7.0, cy), Vec2::splat(16.0));
+                    let tex = if show_icons && !e.is_parent { icons.get(&e.path, e.is_dir, &e.ext) } else { None };
+                    if let Some(id) = tex {
+                        painter.image(id, icon_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    } else if e.is_parent {
                         painter.text(Pos2::new(x + 7.0, cy), egui::Align2::CENTER_CENTER, "⬆", font.clone(), Color32::from_rgb(40, 160, 60));
                     } else if e.is_dir {
                         paint_folder(painter, Pos2::new(x + 7.0, cy), false);
@@ -1510,7 +1682,13 @@ impl App {
                     cx += size_w;
                     painter.text(Pos2::new(cx + 6.0, cy), egui::Align2::LEFT_CENTER, fsutil::fmt_time(e.modified), font.clone(), col);
 
+                    if drop_here {
+                        painter.rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, Color32::from_rgb(40, 160, 60)), egui::StrokeKind::Inside);
+                    }
                     let mods = ui.input(|i| i.modifiers);
+                    if resp.drag_started() && !e.is_parent {
+                        acts.push(Action::StartDrag { p, row });
+                    }
                     if resp.clicked() {
                         acts.push(Action::Click { p, row, mods });
                     }
@@ -1529,6 +1707,10 @@ impl App {
             })
         };
         drop(sizes);
+        if drop_row.is_some() {
+            self.drop_row = drop_row;
+        }
+        self.panel_rects[p] = rect;
         let tab = self.panels[p].tab_mut();
         tab.scroll_y = out.state.clamped_offset().y;
         tab.view_h = out.inner_rect.height();
@@ -1770,6 +1952,11 @@ impl App {
                     SettingsTab::General => {
                         changed |= ui.checkbox(&mut self.cfg.show_hidden, tr("Hiện file ẩn / hệ thống")).changed();
                         changed |= ui.checkbox(&mut self.cfg.confirm_delete, tr("Hỏi lại trước khi xóa")).changed();
+                        changed |= ui.checkbox(&mut self.cfg.show_preview, tr("Khung xem trước  (Ctrl+Q)")).changed();
+                        changed |= ui
+                            .checkbox(&mut self.cfg.shell_preview, tr("Dùng trình xem trước của Windows cho PDF, Word, Excel… (giống Explorer)"))
+                            .changed();
+                        changed |= ui.checkbox(&mut self.cfg.show_icons, tr("Icon file theo Windows")).changed();
                         changed |= ui.checkbox(&mut self.cfg.tree_follow, tr("Cây thư mục tự theo thư mục hiện tại")).changed();
                         if ui.checkbox(&mut self.cfg.dark_mode, tr("Giao diện tối")).changed() {
                             apply_style(ctx, &self.cfg);
@@ -1828,7 +2015,7 @@ impl App {
                                         .unwrap_or_else(|| tr("Ứng dụng").into()),
                                     path: f.map(|f| f.display().to_string()).unwrap_or_default(),
                                     kind: QuickKind::App,
-                                    args: "\"%f\"".into(),
+                                    args: "%s".into(),
                                 });
                                 changed = true;
                             }
@@ -1878,7 +2065,7 @@ impl App {
                                     .map(|s| s.to_string_lossy().into_owned())
                                     .unwrap_or_else(|| tr("Ứng dụng").into()),
                                 path: f.map(|f| f.display().to_string()).unwrap_or_default(),
-                                args: "\"%f\"".into(),
+                                args: "%s".into(),
                                 extensions: String::new(),
                             });
                             changed = true;
@@ -1954,7 +2141,7 @@ impl App {
         }
     }
 
-    fn viewer_window(&mut self, ctx: &egui::Context) {
+    fn viewer_window(&mut self, ctx: &egui::Context, external: bool) {
         if !self.viewer_open {
             return;
         }
@@ -1966,19 +2153,94 @@ impl App {
             .resizable(true)
             .collapsible(false)
             .show(ctx, |ui| {
-                preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap);
+                ui.set_min_size(Vec2::new(300.0, 200.0));
+                self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external);
             });
         if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.viewer_open = false;
         }
     }
+
+    /// Vị trí chuột hiện tại (theo hệ điều hành) – dùng khi thả file từ Explorer
+    fn os_cursor_pos(&self, ctx: &egui::Context) -> Option<Pos2> {
+        let h = self.hwnd?;
+        let (x, y) = winshell::cursor_in_client(h)?;
+        let ppp = ctx.pixels_per_point();
+        Some(Pos2::new(x / ppp, y / ppp))
+    }
+
+    /// Mô tả việc sẽ xảy ra khi thả tại `pos`
+    fn drop_hint(&self, pos: Option<Pos2>) -> Option<String> {
+        let pos = pos?;
+        if let Some((_, i)) = self.quick_rects.iter().find(|(r, _)| r.contains(pos)) {
+            let q = &self.cfg.quick_items[*i];
+            return Some(match q.kind {
+                QuickKind::App => tf("Mở bằng {}", &[&q.name]),
+                QuickKind::Folder => tf("Sao chép vào {}", &[&q.name]),
+            });
+        }
+        if self.toolbar_rect.contains(pos) {
+            return Some(tr("Thêm vào thanh công cụ").to_string());
+        }
+        if let Some(d) = &self.drop_row {
+            return Some(tf("Sao chép vào {} (Shift: di chuyển)", &[&fsutil::file_name(d)]));
+        }
+        for (i, r) in self.panel_rects.iter().enumerate() {
+            if r.contains(pos) {
+                let dest = &self.panels[i].tab().path;
+                return Some(tf("Sao chép vào {} (Shift: di chuyển)", &[&fsutil::file_name(dest)]));
+            }
+        }
+        None
+    }
+
+    fn finish_drop(&mut self, pos: Pos2, files: Vec<PathBuf>, shift: bool, from_os: bool, acts: &mut Vec<Action>) {
+        if files.is_empty() {
+            return;
+        }
+        let kind = if shift { JobKind::Move } else { JobKind::Copy };
+        if let Some((_, i)) = self.quick_rects.iter().find(|(r, _)| r.contains(pos)) {
+            acts.push(Action::QuickWithFiles { i: *i, files });
+            return;
+        }
+        if self.toolbar_rect.contains(pos) {
+            acts.push(Action::DropOnToolbar(files));
+            return;
+        }
+        if let Some(d) = self.drop_row.clone() {
+            acts.push(Action::DropCopy { files, dest: d, kind });
+            return;
+        }
+        for (i, r) in self.panel_rects.iter().enumerate() {
+            if r.contains(pos) {
+                let dest = self.panels[i].tab().path.clone();
+                // kéo trong cùng một khung (không trúng thư mục nào) thì bỏ qua
+                if !from_os && files.first().and_then(|f| f.parent()).is_some_and(|p| path_key(p) == path_key(&dest)) {
+                    return;
+                }
+                acts.push(Action::DropCopy { files, dest, kind });
+                return;
+            }
+        }
+    }
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let hidden = self.cfg.show_hidden;
         let mut acts = Vec::new();
+
+        #[cfg(windows)]
+        if self.hwnd.is_none() {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(h) = frame.window_handle()
+                && let RawWindowHandle::Win32(w) = h.as_raw()
+            {
+                self.hwnd = Some(winshell::hwnd_from_raw(w.hwnd.get()));
+            }
+        }
+        let _ = &frame;
 
         // thăm dò kết quả nền
         for p in self.panels.iter_mut() {
@@ -1988,15 +2250,20 @@ impl eframe::App for App {
             p.tab_mut().auto_refresh(hidden, &ctx);
         }
         self.pv.poll(&ctx);
+        self.icons.enabled = self.cfg.show_icons && cfg!(windows);
+        self.icons.set_scale(ctx.pixels_per_point());
+        self.icons.poll(&ctx);
         if self.drives_checked.elapsed().as_secs() > 3 {
             self.drives = fsutil::drives();
             self.drives_checked = Instant::now();
         }
+        self.drop_row = None;
 
         self.handle_keys(&ctx, &mut acts);
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui, &mut acts));
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &mut acts));
+        let tb = egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &mut acts));
+        self.toolbar_rect = tb.response.rect;
         egui::Panel::bottom("fkeys").show(ui, |ui| self.fkey_bar(ui, &mut acts));
         if self.cfg.show_tree {
             let r = egui::Panel::left("tree")
@@ -2010,45 +2277,130 @@ impl eframe::App for App {
                 self.dirty = true;
             }
         }
-        let total_w = ctx.content_rect().width();
-        let def_pw = if self.cfg.preview_width > 50.0 { self.cfg.preview_width } else { total_w * 0.5 };
-        let r = egui::Panel::right("preview")
-            .resizable(true)
-            .default_size(def_pw)
-            .size_range(200.0..=(total_w - 300.0).max(250.0))
-            .show(ui, |ui| {
-                if !self.viewer_open {
-                    preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap);
-                } else {
-                    ui.weak(tr("Đang xem trong cửa sổ lớn (F3)"));
-                }
-            });
-        let pw = r.response.rect.width();
-        if (pw - self.preview_w).abs() > 2.0 {
-            if self.preview_w > 0.0 {
-                self.cfg.preview_width = pw;
-                self.dirty = true;
+
+        // file cần xem trước & có dùng trình xem của Windows không
+        let target = self.tab().current().filter(|e| !e.is_parent && !e.is_dir).map(|e| (e.path.clone(), e.ext.clone()));
+        let external_path = match &target {
+            Some((p, ext))
+                if self.cfg.shell_preview
+                    && (self.cfg.show_preview || self.viewer_open)
+                    && !preview::own_preview(ext)
+                    && self.host.has_handler(ext)
+                    && !self.host.failed_for(p) =>
+            {
+                Some(p.clone())
             }
-            self.preview_w = pw;
+            _ => None,
+        };
+        let external = external_path.is_some();
+        self.host_rect = None;
+
+        if self.cfg.show_preview {
+            let total_w = ctx.content_rect().width();
+            let def_pw = if self.cfg.preview_width > 50.0 { self.cfg.preview_width } else { total_w * 0.5 };
+            let r = egui::Panel::right("preview")
+                .resizable(true)
+                .default_size(def_pw)
+                .size_range(200.0..=(total_w - 300.0).max(250.0))
+                .show(ui, |ui| {
+                    if !self.viewer_open {
+                        self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external);
+                    } else {
+                        ui.weak(tr("Đang xem trong cửa sổ lớn (F3)"));
+                    }
+                });
+            let pw = r.response.rect.width();
+            if (pw - self.preview_w).abs() > 2.0 {
+                if self.preview_w > 0.0 {
+                    self.cfg.preview_width = pw;
+                    self.dirty = true;
+                }
+                self.preview_w = pw;
+            }
         }
         egui::CentralPanel::default().show(ui, |ui| self.panels_ui(ui, &mut acts));
 
         self.dialogs(&ctx, &mut acts);
         self.settings_window(&ctx);
-        self.viewer_window(&ctx);
+        self.viewer_window(&ctx, external);
+
+        // --- kéo file trong chương trình
+        if self.drag.is_some() {
+            let pos = ctx.pointer_latest_pos();
+            let released = ctx.input(|i| i.pointer.any_released() || !i.pointer.primary_down());
+            let n = self.drag.as_ref().map(|d| d.files.len()).unwrap_or(0);
+            let hint = self.drop_hint(pos);
+            if let Some(pos) = pos {
+                egui::Area::new(egui::Id::unique("drag-label"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(pos + Vec2::new(14.0, 10.0))
+                    .interactable(false)
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            ui.label(tf("📄 {} mục", &[&n]));
+                            if let Some(h) = &hint {
+                                ui.weak(h);
+                            }
+                        });
+                    });
+                ctx.set_cursor_icon(if hint.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::NoDrop });
+            }
+            if released {
+                let d = self.drag.take().unwrap();
+                if let Some(pos) = pos {
+                    self.finish_drop(pos, d.files, ctx.input(|i| i.modifiers.shift), false, &mut acts);
+                }
+            }
+        }
+
+        // --- thả file từ Explorer
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty() {
+            let pos = self.os_cursor_pos(&ctx).or(ctx.pointer_latest_pos());
+            if let Some(pos) = pos {
+                self.finish_drop(pos, dropped, ctx.input(|i| i.modifiers.shift), true, &mut acts);
+            }
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let pos = self.os_cursor_pos(&ctx);
+            let hint = pos.and_then(|p| self.drop_hint(Some(p)));
+            if let Some(h) = hint {
+                self.set_status(h);
+            } else {
+                self.set_status(tr("Thả lên thanh công cụ để thêm nút, thả vào khung file để sao chép"));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
 
         for a in acts {
             self.apply(a, &ctx);
         }
 
         // cập nhật khung xem trước theo mục dưới con trỏ của khung đang chọn
-        let target = self.tab().current().filter(|e| !e.is_parent).map(|e| e.path.clone());
-        self.pv.request(target);
+        let pv_target = self.tab().current().filter(|e| !e.is_parent).map(|e| e.path.clone());
+        self.pv.request(pv_target);
+
+        // --- trình xem của Windows (Preview Handler)
+        let blocked = self.dialog.is_some() || self.settings_open || ctx.any_popup_open() || self.drag.is_some();
+        let ppp = ctx.pixels_per_point();
+        let phys = self.host_rect.filter(|_| !blocked).map(|r| winshell::Rect {
+            left: (r.min.x * ppp).round() as i32,
+            top: (r.min.y * ppp).round() as i32,
+            right: (r.max.x * ppp).round() as i32,
+            bottom: (r.max.y * ppp).round() as i32,
+        });
+        let want = if self.host_rect.is_some() { external_path.as_deref() } else { None };
+        self.host_path = want.map(|p| p.to_path_buf());
+        if self.host.update(self.hwnd, want, phys) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
 
         if self.dirty && self.last_save.elapsed().as_secs() >= 2 {
             self.save_config();
         }
         if ctx.input(|i| i.viewport().close_requested()) {
+            self.host.close();
             self.save_config();
         }
         // để tự làm mới thư mục
@@ -2095,6 +2447,9 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+R", "Làm mới"),
     ("Ctrl+H", "Hiện / ẩn file ẩn"),
     ("Alt+Enter", "Thuộc tính (Properties)"),
+    ("Ctrl+Q", "Bật/tắt khung xem trước"),
+    ("F9", "Bật/tắt cây thư mục"),
+    ("Kéo file vào nút ứng dụng / khung kia", "Mở bằng ứng dụng, hoặc sao chép (Shift: di chuyển)"),
 ];
 
 fn digit(k: Key) -> Option<usize> {
@@ -2121,7 +2476,8 @@ fn is_our_key(k: Key, m: Modifiers) -> bool {
         ArrowUp | ArrowDown | PageUp | PageDown | Home | End | Enter | Backspace | Tab | Insert | Space | F2 | F3
         | F4 | F5 | F6 | F7 | F8 | Delete | Escape => true,
         ArrowLeft | ArrowRight => m.alt,
-        A | I | T | W | R | H | U | F | D | O | Equals | C | X | V | L | Backslash => ctrl,
+        A | I | T | W | R | H | U | F | D | O | Q | Equals | C | X | V | L | Backslash => ctrl,
+        F9 => true,
         _ => ctrl && digit(k).is_some(),
     }
 }
@@ -2323,7 +2679,18 @@ fn quick_editor(ui: &mut egui::Ui, items: &mut Vec<QuickItem>, id: &str, show_ki
                 }
             });
             if show_kind && q.kind == QuickKind::App {
-                changed |= ui.add(egui::TextEdit::singleline(&mut q.args).desired_width(80.0)).changed();
+                ui.horizontal(|ui| {
+                    let mut open_sel = q.args.contains("%s") || q.args.contains("%f");
+                    if ui
+                        .checkbox(&mut open_sel, tr("Mở file đang chọn"))
+                        .on_hover_text(tr("Bấm nút sẽ mở các file đang chọn bằng ứng dụng này"))
+                        .changed()
+                    {
+                        q.args = if open_sel { "%s".into() } else { q.args.replace("%s", "").replace("\"%f\"", "").replace("%f", "").trim().to_string() };
+                        changed = true;
+                    }
+                    changed |= ui.add(egui::TextEdit::singleline(&mut q.args).desired_width(80.0)).changed();
+                });
             } else {
                 ui.label("");
             }

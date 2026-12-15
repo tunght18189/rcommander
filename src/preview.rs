@@ -22,6 +22,11 @@ const IMAGE_EXT: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff",
 ];
 
+/// Loại file mà chương trình tự xem trước tốt hơn trình xem của Windows
+pub fn own_preview(ext: &str) -> bool {
+    TEXT_EXT.contains(&ext) || IMAGE_EXT.contains(&ext)
+}
+
 pub enum Loaded {
     Image { w: u32, h: u32, orig: (u32, u32), rgba: Vec<u8> },
     Text { text: String, truncated: bool, encoding: &'static str },
@@ -138,6 +143,7 @@ impl Previewer {
 }
 
 fn worker(slot: Arc<(Mutex<Slot>, Condvar)>, tx: Sender<Result>, ctx: egui::Context) {
+    crate::winshell::com_init();
     let (m, cv) = &*slot;
     loop {
         let (id, path) = {
@@ -172,6 +178,12 @@ fn load(p: &Path) -> Loaded {
             Ok(l) => return l,
             Err(e) => return Loaded::Error(tf("Không đọc được ảnh: {}", &[&e])),
         }
+    }
+    // Windows: ảnh thu nhỏ do hệ thống tạo (video, PDF, ảnh RAW, PSD…)
+    if !TEXT_EXT.contains(&ext.as_str())
+        && let Some(img) = crate::winshell::thumbnail(p, 1024)
+    {
+        return Loaded::Image { w: img.w, h: img.h, orig: (img.w, img.h), rgba: img.px };
     }
     let mut f = match std::fs::File::open(p) {
         Ok(f) => f,
@@ -290,10 +302,12 @@ fn hex_dump(b: &[u8]) -> String {
 }
 
 /// Vẽ nội dung xem trước vào ui
-pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool) {
+/// Vẽ nội dung xem trước. Nếu `external` = true thì chỉ giữ chỗ cho trình xem của Windows
+/// và trả về vùng đó.
+pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bool) -> Option<egui::Rect> {
     let Some(path) = pv.path.clone() else {
         ui.centered_and_justified(|ui| ui.weak(t("Chọn một file để xem trước")));
-        return;
+        return None;
     };
     ui.horizontal(|ui| {
         ui.strong(fsutil::file_name(&path));
@@ -324,6 +338,18 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool) {
         }
     });
     ui.separator();
+    if external {
+        let r = ui.available_rect_before_wrap();
+        ui.allocate_rect(r, egui::Sense::hover());
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            t("Đang mở bằng trình xem của Windows…"),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().weak_text_color(),
+        );
+        return Some(r);
+    }
     match &pv.content {
         Content::Empty => {}
         Content::Loading => {
@@ -383,4 +409,5 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool) {
             });
         }
     }
+    None
 }

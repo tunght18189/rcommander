@@ -5,6 +5,19 @@ use std::path::{Path, PathBuf};
 
 /// Chạy chương trình với chuỗi tham số (đã thay %f, %s, %d)
 pub fn launch(program: &str, args: &str, cwd: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // ShellExecute chạy được cả .exe, .lnk, .bat và tên ngắn như "notepad.exe"
+        crate::winshell::shell_execute(program, args, cwd).map_err(std::io::Error::other)
+    }
+    #[cfg(not(windows))]
+    {
+        launch_cmd(program, args, cwd)
+    }
+}
+
+#[allow(dead_code)]
+fn launch_cmd(program: &str, args: &str, cwd: &Path) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(program);
     cmd.current_dir(cwd);
     #[cfg(windows)]
@@ -43,6 +56,32 @@ fn split_args(s: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// Tìm đường dẫn đầy đủ của chương trình (vd: "notepad.exe" -> C:\Windows\System32\notepad.exe)
+pub fn resolve_program(prog: &str) -> PathBuf {
+    let p = PathBuf::from(prog.trim().trim_matches('"'));
+    if p.is_absolute() || p.exists() {
+        return p;
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
+    if let Ok(w) = std::env::var("WINDIR") {
+        dirs.push(PathBuf::from(&w).join("System32"));
+        dirs.push(PathBuf::from(w));
+    }
+    for d in dirs {
+        let c = d.join(&p);
+        if c.exists() {
+            return c;
+        }
+        if p.extension().is_none() {
+            let c = d.join(format!("{}.exe", p.display()));
+            if c.exists() {
+                return c;
+            }
+        }
+    }
+    p
 }
 
 /// Thay %f (file dưới con trỏ), %s (các file đánh dấu), %d (thư mục hiện tại)

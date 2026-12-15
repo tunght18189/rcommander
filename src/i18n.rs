@@ -267,6 +267,41 @@ const EN: &[(&str, &str)] = &[
     ("Tím", "Purple"),
     ("Hồng", "Pink"),
     ("Xám", "Gray"),
+    ("Đã thêm vào thanh công cụ", "Added to toolbar"),
+    ("Cây thư mục  (F9)", "Folder tree  (F9)"),
+    ("Khung xem trước  (Ctrl+Q)", "Preview pane  (Ctrl+Q)"),
+    ("Icon file theo Windows", "Windows file icons"),
+    ("Lên thư mục cha (Backspace)", "Go to parent folder (Backspace)"),
+    ("Làm mới (Ctrl+R)", "Refresh (Ctrl+R)"),
+    ("Mở CMD tại thư mục hiện tại", "Open CMD in current folder"),
+    ("Cây", "Tree"),
+    ("Bật/tắt cây thư mục (F9)", "Show/hide folder tree (F9)"),
+    ("Xem trước", "Preview"),
+    ("Bật/tắt khung xem trước (Ctrl+Q)", "Show/hide preview pane (Ctrl+Q)"),
+    ("Bấm: mở các file đang chọn bằng ứng dụng này. Có thể kéo file thả vào nút.", "Click: open the selected files with this app. You can also drop files onto the button."),
+    ("Làm mới cây", "Refresh tree"),
+    ("Tới thư mục hiện tại", "Go to current folder"),
+    ("Thư mục yêu thích", "Favorite folders"),
+    ("Thư mục người dùng", "Home folder"),
+    ("Thư mục cha", "Parent folder"),
+    ("Gốc ổ đĩa", "Drive root"),
+    ("Quay lại (Alt+←)", "Back (Alt+←)"),
+    ("Tab mới (Ctrl+T)", "New tab (Ctrl+T)"),
+    ("Bấm để sửa đường dẫn (Ctrl+L)", "Click to edit path (Ctrl+L)"),
+    ("Dùng trình xem trước của Windows cho PDF, Word, Excel… (giống Explorer)", "Use Windows preview handlers for PDF, Word, Excel… (like Explorer)"),
+    ("Mở bằng {}", "Open with {}"),
+    ("Sao chép vào {}", "Copy to {}"),
+    ("Thêm vào thanh công cụ", "Add to toolbar"),
+    ("Sao chép vào {} (Shift: di chuyển)", "Copy to {} (Shift: move)"),
+    ("📄 {} mục", "📄 {} item(s)"),
+    ("Thả lên thanh công cụ để thêm nút, thả vào khung file để sao chép", "Drop on the toolbar to add a button, or on a file panel to copy"),
+    ("Mở file đang chọn", "Open selected files"),
+    ("Bấm nút sẽ mở các file đang chọn bằng ứng dụng này", "Clicking the button opens the selected files with this app"),
+    ("Đang mở bằng trình xem của Windows…", "Opening with Windows previewer…"),
+    ("Bật/tắt khung xem trước", "Show / hide preview pane"),
+    ("Bật/tắt cây thư mục", "Show / hide folder tree"),
+    ("Kéo file vào nút ứng dụng / khung kia", "Drag files onto an app button / the other panel"),
+    ("Mở bằng ứng dụng, hoặc sao chép (Shift: di chuyển)", "Open with that app, or copy (Shift: move)"),
 ];
 
 #[cfg(test)]
@@ -278,6 +313,44 @@ mod tests {
         for (vi, en) in EN {
             assert_eq!(vi.matches("{}").count(), en.matches("{}").count(), "{vi} / {en}");
         }
+    }
+
+    /// Mọi chuỗi dùng với tr()/t()/tf() trong mã nguồn phải có bản dịch
+    #[test]
+    fn all_strings_translated() {
+        let keys: std::collections::HashSet<&str> = EN.iter().map(|(k, _)| *k).collect();
+        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs")];
+        let mut missing = Vec::new();
+        for src in srcs {
+            for pat in ["tr(\"", "t(\"", "tf(\""] {
+                let mut rest = src;
+                while let Some(i) = rest.find(pat) {
+                    let prev = rest[..i].chars().last();
+                    rest = &rest[i + pat.len()..];
+                    if prev.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    // đọc literal (xử lý \" và \\)
+                    let mut lit = String::new();
+                    let mut chars = rest.chars();
+                    while let Some(c) = chars.next() {
+                        match c {
+                            '\\' => match chars.next() {
+                                Some('n') => lit.push('\n'),
+                                Some(x) => lit.push(x),
+                                None => {}
+                            },
+                            '"' => break,
+                            _ => lit.push(c),
+                        }
+                    }
+                    if !keys.contains(lit.as_str()) {
+                        missing.push(lit);
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "Thiếu bản dịch: {missing:#?}");
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod i18n;
 mod panel;
 mod platform;
 mod preview;
+mod winshell;
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {

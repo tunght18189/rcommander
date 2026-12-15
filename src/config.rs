@@ -85,6 +85,10 @@ pub struct Config {
     pub confirm_delete: bool,
     /// "auto", "vi" hoặc "en"
     pub language: String,
+    pub show_preview: bool,
+    /// Dùng Preview Handler của Windows cho PDF, Office…
+    pub shell_preview: bool,
+    pub show_icons: bool,
 }
 
 impl Default for Config {
@@ -189,6 +193,9 @@ impl Default for Config {
             preview_wrap: false,
             confirm_delete: true,
             language: "auto".into(),
+            show_preview: true,
+            shell_preview: true,
+            show_icons: true,
         }
     }
 }

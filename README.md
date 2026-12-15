@@ -35,7 +35,13 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - Cây thư mục bên trái, tự mở theo thư mục đang xem (có thể tắt).
 - Hai khung file xếp trên dưới. Kéo thanh ngăn giữa để đổi tỉ lệ, double‑click thanh ngăn để về 50/50.
 - Khung xem trước bên phải, cao hết màn hình. Nó luôn hiện file đang chọn ở khung đang hoạt động, dù là khung trên hay khung dưới.
-- Xem trước được: ảnh (png, jpg, gif, bmp, webp, ico, tiff), văn bản (UTF‑8, UTF‑16, ANSI), file nhị phân dạng hex, và nội dung thư mục. F3 mở phần xem trước trong cửa sổ lớn.
+  Bật/tắt bằng nút **👁 Xem trước** trên thanh công cụ hoặc **Ctrl+Q**. Cây thư mục bật/tắt bằng nút **🌲 Cây** hoặc **F9**.
+- **PDF, Word, Excel, PowerPoint, email Outlook…** được xem bằng chính trình xem trước của Windows (giống khung Preview của File Explorer).
+  Các trình xem này do phần mềm đã cài trên máy cung cấp: Office cho file Office; Edge, Adobe Reader hoặc Foxit cho PDF.
+  Nếu loại file nào Explorer xem được thì RCommander cũng xem được. Có thể tắt trong Cài đặt › Chung.
+- Video và các file có ảnh thu nhỏ (thumbnail) của Windows sẽ hiện ảnh thu nhỏ.
+- Chương trình tự xem: ảnh (png, jpg, gif, bmp, webp, ico, tiff), văn bản (UTF‑8, UTF‑16, ANSI), file nhị phân dạng hex, và nội dung thư mục. F3 mở phần xem trước trong cửa sổ lớn.
+- **Icon file lấy theo ứng dụng mặc định của Windows** (file .exe hiện icon riêng của nó).
 
 **Tab**
 - Nhiều tab cho mỗi khung (Ctrl+T, Ctrl+W, Ctrl+Tab). Tab tự xuống dòng khi có nhiều tab.
@@ -47,12 +53,16 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Màu chữ theo đuôi file** (file nén, chương trình, ảnh, tài liệu…), sửa được trong Cài đặt.
 
 **Truy cập nhanh**
-- Thanh công cụ có nút thư mục và nút ứng dụng. Nút **＋** để thêm. Tham số cho ứng dụng: `%f` là file dưới con trỏ, `%s` là các file đã đánh dấu, `%d` là thư mục hiện tại.
+- **Kéo thả file .exe, shortcut (.lnk) hoặc thư mục từ Explorer lên thanh công cụ** để thêm nút, giống Double Commander. Cũng có thể dùng nút **＋**.
+- **Chọn file rồi bấm nút ứng dụng**: các file đang chọn được mở bằng ứng dụng đó. Bạn cũng có thể **kéo file từ khung thả vào nút ứng dụng**.
+  Có thể tắt tính năng này cho từng nút: Cài đặt › Thanh truy cập nhanh › bỏ tích "Mở file đang chọn".
+- Tham số nâng cao: `%s` là các file đang chọn, `%f` là file dưới con trỏ, `%d` là thư mục hiện tại.
 - Menu **Mở bằng…** khi chuột phải vào file, có thể lọc theo đuôi file.
 - **Yêu thích**: Ctrl+D để thêm, nút ★ trên mỗi khung để mở nhanh.
 
 **Thao tác file**
 - F5 sao chép, F6 di chuyển (chạy nền, có tiến trình và nút Hủy), F7 tạo thư mục, F2 đổi tên, F8/Del xóa vào Thùng rác, Shift+Del xóa vĩnh viễn.
+- **Kéo thả**: kéo file sang khung kia hoặc vào một thư mục để sao chép (giữ Shift để di chuyển). Thả file từ Explorer vào khung để sao chép vào đó.
 - Ctrl+C / Ctrl+X / Ctrl+V dùng chung clipboard với Windows Explorer. Alt+Enter mở Properties.
 - Gõ chữ để tìm nhanh, Ctrl+F để lọc, Space trên thư mục để tính dung lượng.
 - Danh sách tự làm mới khi thư mục thay đổi. Đọc ổ mạng `\\server\share` ở luồng nền nên không làm treo giao diện.
@@ -105,7 +115,9 @@ Giao diện dùng thư viện [egui](https://github.com/emilk/egui) (bản 0.38)
 
 **Language:** *View › 🌐 Ngôn ngữ / Language*, or *Settings › Options… › General*. The choices are Auto (follows Windows), Tiếng Việt, and English. The change applies immediately.
 
-**Layout:** a folder tree on the left, two file panels stacked vertically, and a full-height preview pane on the right that follows the selected file in whichever panel is active.
+**Layout:** a folder tree on the left (F9), two file panels stacked vertically, and a full-height preview pane on the right (Ctrl+Q). The preview follows the selected file in whichever panel is active. PDF and Office files are shown with Windows' own preview handlers, the same ones File Explorer uses. File icons come from the default Windows applications.
+
+**Toolbar:** drag an .exe, .lnk or folder from Explorer onto the toolbar to add a button. Select files and click an app button to open them with that app, or drag files from a panel onto the button.
 
 **Features:**
 - Tabs with custom colors, locking and renaming.

@@ -1840,11 +1840,45 @@ impl App {
         ui.allocate_rect(avail, Sense::hover());
     }
 
+    /// Khung duyệt file + dấu hiệu khung đang dùng. Vạch màu (phía trên / bên trái) có chỗ riêng,
+    /// cách nội dung một khoảng, nên không đè lên nội dung.
     fn file_panel(&mut self, ui: &mut egui::Ui, p: usize, rect: Rect, acts: &mut Vec<Action>) {
         let is_active = self.active == p;
         if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) && !is_active {
             acts.push(Action::SetActive(p));
         }
+        let mark = self.cfg.active_mark;
+        let thick = self.cfg.active_mark_size.clamp(1.0, 10.0);
+        let reserve = thick + 4.0; // vạch + khoảng cách tới nội dung
+        let inner = match mark {
+            1 => Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + reserve), rect.max),
+            2 => Rect::from_min_max(Pos2::new(rect.min.x + reserve, rect.min.y), rect.max),
+            _ => rect,
+        };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_clip_rect(inner.intersect(ui.clip_rect()));
+            self.file_panel_body(ui, p, inner, acts);
+        });
+        if is_active {
+            let col = c32(self.cfg.theme.panel_border);
+            let pt = ui.painter().with_clip_rect(rect.expand(1.0));
+            match mark {
+                0 => {
+                    pt.rect_stroke(rect.shrink(0.5), 2.0, Stroke::new(1.5, col), egui::StrokeKind::Inside);
+                }
+                1 => {
+                    pt.rect_filled(Rect::from_min_size(rect.min, Vec2::new(rect.width(), thick)), 0.0, col);
+                }
+                2 => {
+                    pt.rect_filled(Rect::from_min_size(rect.min, Vec2::new(thick, rect.height())), 0.0, col);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn file_panel_body(&mut self, ui: &mut egui::Ui, p: usize, rect: Rect, acts: &mut Vec<Action>) {
+        let is_active = self.active == p;
         let vis = ui.visuals().clone();
         let cur_path = self.panels[p].tab().path.clone();
         let cur_root = path_key(&fsutil::drive_root(&cur_path));
@@ -2082,17 +2116,19 @@ impl App {
         // lùi vào trong để khung viền của khung đang dùng không đè lên
         let list_scroll = {
             let w = self.cfg.scrollbar_width.clamp(2.0, 20.0);
+            // chỉ lùi vào khi có viền quanh khung (để viền không che), còn lại sát mép phải
+            let margin = if self.cfg.active_mark == 0 { 3.0 } else { 0.0 };
             if self.cfg.solid_scrollbar {
                 egui::style::ScrollStyle {
                     bar_width: w,
                     handle_min_length: 24.0,
                     bar_inner_margin: 2.0,
-                    bar_outer_margin: 3.0,
+                    bar_outer_margin: margin,
                     foreground_color: true,
                     ..egui::style::ScrollStyle::solid()
                 }
             } else {
-                egui::style::ScrollStyle { bar_width: w.max(6.0), bar_outer_margin: 3.0, ..egui::style::ScrollStyle::floating() }
+                egui::style::ScrollStyle { bar_width: w.max(6.0), bar_outer_margin: margin, ..egui::style::ScrollStyle::floating() }
             }
         };
         // chừa chỗ cho thanh cuộn kiểu "luôn hiện" để nó không bị đẩy ra ngoài khung
@@ -2443,24 +2479,6 @@ impl App {
         if filter_changed {
             tab.rebuild_view(None);
         }
-
-        // Đánh dấu khung đang dùng (ngoài thanh đường dẫn tô màu)
-        if is_active {
-            let col = c32(th.panel_border);
-            let pt = ui.painter().with_clip_rect(rect.expand(1.0));
-            match self.cfg.active_mark {
-                0 => {
-                    pt.rect_stroke(rect.shrink(0.5), 2.0, Stroke::new(1.5, col), egui::StrokeKind::Inside);
-                }
-                1 => {
-                    pt.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + 3.0)), 0.0, col);
-                }
-                2 => {
-                    pt.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.min.x + 3.0, rect.max.y)), 0.0, col);
-                }
-                _ => {}
-            }
-        }
     }
 
     // -----------------------------------------------------------------------
@@ -2807,7 +2825,20 @@ impl App {
                                     changed |= ui.selectable_value(&mut self.cfg.active_mark, i as u8, *n).changed();
                                 }
                             });
-                            ui.weak(tr("(màu: Màu sắc → Viền khung đang dùng)"));
+                            if matches!(self.cfg.active_mark, 1 | 2) {
+                                ui.label(tr("Độ dày:"));
+                                changed |= ui.add(egui::Slider::new(&mut self.cfg.active_mark_size, 1.0..=10.0).step_by(1.0).suffix(" px")).changed();
+                            }
+                            if self.cfg.active_mark != 3 {
+                                ui.label(tr("Màu:"));
+                                let hwnd = self.hwnd;
+                                let config::Config { theme, recent_colors, custom_colors, .. } = &mut self.cfg;
+                                let mut cx = colorpick::Ctx { recent: recent_colors, custom: custom_colors, hwnd };
+                                if colorpick::field(ui, &mut theme.panel_border, Some([120, 180, 230]), &mut cx) {
+                                    theme.sys.remove("panel_border");
+                                    changed = true;
+                                }
+                            }
                         });
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut self.cfg.solid_scrollbar, tr("Thanh cuộn danh sách file luôn hiện (tắt: chỉ hiện khi rê chuột)")).changed();

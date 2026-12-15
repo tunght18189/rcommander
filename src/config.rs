@@ -475,6 +475,8 @@ pub struct Config {
     pub scrollbar_color: Option<Rgb>,
     /// Cách đánh dấu khung đang dùng: 0 viền quanh khung, 1 vạch màu phía trên, 2 vạch màu bên trái, 3 chỉ tô thanh đường dẫn
     pub active_mark: u8,
+    /// Độ dày vạch màu đánh dấu khung đang dùng (px)
+    pub active_mark_size: f32,
 }
 
 impl Default for Config {
@@ -603,6 +605,7 @@ impl Default for Config {
             scrollbar_width: 8.0,
             scrollbar_color: None,
             active_mark: 1,
+            active_mark_size: 3.0,
         }
     }
 }

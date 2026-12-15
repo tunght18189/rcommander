@@ -40,6 +40,8 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - Hai khung file xếp trên dưới. Kéo thanh ngăn giữa để đổi tỉ lệ, double‑click thanh ngăn để về 50/50.
 - Khung xem trước bên phải, cao hết màn hình. Nó luôn hiện file đang chọn ở khung đang hoạt động, dù là khung trên hay khung dưới.
   Bật/tắt bằng nút **👁 Xem trước** trên thanh công cụ hoặc **Ctrl+Q**. Cây thư mục bật/tắt bằng nút **🌲 Cây** hoặc **F9**.
+- **Chế độ 1 khung**: nút **▭ 1 khung** trên thanh công cụ, menu Hiển thị hoặc **Ctrl+F9**. Khi bật, chỉ hiện khung đang dùng và kéo dài từ trên xuống dưới; khung xem trước và cây thư mục giữ nguyên chỗ cũ.
+  Phím Tab vẫn chuyển qua lại giữa hai khung, và F5/F6 vẫn sao chép/di chuyển sang khung đang ẩn.
 - **PDF, Word, Excel, PowerPoint, email Outlook…** được xem bằng chính trình xem trước của Windows (giống khung Preview của File Explorer).
   Các trình xem này do phần mềm đã cài trên máy cung cấp: Office cho file Office; Edge, Adobe Reader hoặc Foxit cho PDF.
   Nếu loại file nào Explorer xem được thì RCommander cũng xem được. Có thể tắt trong Cài đặt › Chung.

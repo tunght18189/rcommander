@@ -465,6 +465,8 @@ pub struct Config {
     pub tabs_multiline: bool,
     /// Bấm chuột thường (không Ctrl/Shift) vào một file chưa chọn sẽ bỏ chọn các file đang được đánh dấu
     pub click_clears_selection: bool,
+    /// Chỉ hiện 1 khung duyệt file (khung đang dùng), cao hết chiều dọc
+    pub single_panel: bool,
 }
 
 impl Default for Config {
@@ -588,6 +590,7 @@ impl Default for Config {
             empty_click: 1,
             tabs_multiline: true,
             click_clears_selection: true,
+            single_panel: false,
         }
     }
 }

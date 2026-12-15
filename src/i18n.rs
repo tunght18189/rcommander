@@ -417,6 +417,10 @@ const EN: &[(&str, &str)] = &[
     ("Chuột phải vào chỗ trống / dòng ..", "Right-click empty space / the .. row"),
     ("Menu thư mục: Dán, New ▸, Mở CMD…", "Folder menu: Paste, New ▸, Open CMD…"),
     ("Bấm vào thư mục để mở, bấm vào file để chuyển tới file đó", "Click a folder to open it, click a file to go to it"),
+    ("1 khung", "1 panel"),
+    ("Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Tab để chuyển sang khung kia (Ctrl+F9)", "Show only one file panel, full height. Tab switches to the other panel (Ctrl+F9)"),
+    ("Chỉ 1 khung duyệt file  (Ctrl+F9)", "Single file panel  (Ctrl+F9)"),
+    ("1 khung / 2 khung duyệt file", "Single / dual file panels"),
 ];
 
 #[cfg(test)]

@@ -77,6 +77,7 @@ enum Action {
     FolderProperties(usize),
     ReopenTab,
     QuickSetMode(usize, bool),
+    ToggleSinglePanel,
     Search(String),
     GoToContaining(PathBuf),
     SelectCreated(Vec<PathBuf>),
@@ -483,6 +484,7 @@ impl App {
                 (Key::Q, true, false, false) => actions.push(Action::TogglePreview),
                 (Key::F7, false, false, true) | (Key::F, true, true, false) => self.focus_search = true,
                 (Key::F9, false, false, false) => actions.push(Action::ToggleTree),
+                (Key::F9, true, false, false) => actions.push(Action::ToggleSinglePanel),
                 (Key::C, true, true, false) => actions.push(Action::CopyPathText),
                 (Key::C, true, false, false) => actions.push(Action::ClipCopy(false)),
                 (Key::X, true, false, false) => actions.push(Action::ClipCopy(true)),
@@ -1024,6 +1026,10 @@ impl App {
                 self.cfg.show_preview = !self.cfg.show_preview;
                 self.dirty = true;
             }
+            Action::ToggleSinglePanel => {
+                self.cfg.single_panel = !self.cfg.single_panel;
+                self.dirty = true;
+            }
             Action::ToggleTree => {
                 self.cfg.show_tree = !self.cfg.show_tree;
                 self.dirty = true;
@@ -1326,6 +1332,9 @@ impl App {
                 if ui.checkbox(&mut self.cfg.show_preview, tr("Khung xem trước  (Ctrl+Q)")).changed() {
                     acts.push(Action::Dirty);
                 }
+                if ui.checkbox(&mut self.cfg.single_panel, tr("Chỉ 1 khung duyệt file  (Ctrl+F9)")).changed() {
+                    acts.push(Action::Dirty);
+                }
                 if ui.checkbox(&mut self.cfg.show_icons, tr("Icon file theo Windows")).changed() {
                     acts.push(Action::Dirty);
                 }
@@ -1406,6 +1415,13 @@ impl App {
                 .clicked()
             {
                 acts.push(Action::TogglePreview);
+            }
+            if ui
+                .selectable_label(self.cfg.single_panel, format!("▭ {}", tr("1 khung")))
+                .on_hover_text(tr("Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Tab để chuyển sang khung kia (Ctrl+F9)"))
+                .clicked()
+            {
+                acts.push(Action::ToggleSinglePanel);
             }
             ui.separator();
             let n = self.cfg.quick_items.len();
@@ -1777,6 +1793,17 @@ impl App {
 
     fn panels_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
         let avail = ui.available_rect_before_wrap();
+        // chế độ 1 khung: chỉ khung đang dùng, cao hết chiều dọc (Tab vẫn chuyển sang khung kia)
+        if self.cfg.single_panel {
+            let p = self.active;
+            self.panel_rects[1 - p] = Rect::NOTHING;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(avail).id_salt(("panel", p)), |ui| {
+                ui.set_clip_rect(avail.intersect(ui.clip_rect()));
+                self.file_panel(ui, p, avail, acts);
+            });
+            ui.allocate_rect(avail, Sense::hover());
+            return;
+        }
         let split_h = 6.0;
         let h = avail.height() - split_h;
         let top_h = (h * self.cfg.split_frac).clamp(100.0_f32.min(h / 2.0), (h - 100.0).max(h / 2.0));
@@ -3352,6 +3379,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Alt+Enter", "Thuộc tính (Properties)"),
     ("Ctrl+Q", "Bật/tắt khung xem trước"),
     ("F9", "Bật/tắt cây thư mục"),
+    ("Ctrl+F9", "1 khung / 2 khung duyệt file"),
     ("Ctrl+Shift+T", "Mở lại tab vừa đóng"),
     ("Shift+F10", "Menu chuột phải của Windows"),
     ("Chuột phải vào chỗ trống / dòng ..", "Menu thư mục: Dán, New ▸, Mở CMD…"),

@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod colorpick;
 mod config;
 mod fsutil;
 mod i18n;

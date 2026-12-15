@@ -123,6 +123,41 @@ impl Theme {
         }
     }
 
+    /// Màu hệ thống của Windows (màu chữ, nền, thanh chọn… theo cài đặt Windows)
+    pub fn windows() -> Self {
+        use crate::winshell::sys_color;
+        let l = Self::light();
+        let g = |i: i32, d: Rgb| sys_color(i).unwrap_or(d);
+        let window = g(5, [255, 255, 255]);
+        let text = g(8, [0, 0, 0]);
+        let hl = g(13, [0, 120, 215]);
+        let hl_text = g(14, [255, 255, 255]);
+        let face = g(15, [240, 240, 240]);
+        let btn_text = g(18, [0, 0, 0]);
+        let gray = g(17, [109, 109, 109]);
+        let shade = |c: Rgb| [c[0].saturating_sub(8), c[1].saturating_sub(8), c[2].saturating_sub(6)];
+        Self {
+            list_bg: window,
+            alt_rows: false,
+            alt_bg: shade(window),
+            text,
+            dir_text: text,
+            cursor_bg: hl,
+            cursor_text: hl_text,
+            cursor_inactive: gray,
+            marked_text: l.marked_text,
+            marked_cursor_text: [255, 230, 120],
+            header_bg: face,
+            header_text: btn_text,
+            path_active_bg: hl,
+            path_active_text: hl_text,
+            path_inactive_bg: face,
+            path_inactive_text: btn_text,
+            panel_border: hl,
+            dark_ui: false,
+        }
+    }
+
     pub fn dark() -> Self {
         Self {
             list_bg: [28, 28, 30],
@@ -217,7 +252,8 @@ impl Theme {
 }
 
 /// Các bảng màu có sẵn
-pub const THEME_PRESETS: [(&str, fn() -> Theme); 5] = [
+pub const THEME_PRESETS: [(&str, fn() -> Theme); 6] = [
+    ("Windows (màu hệ thống)", Theme::windows),
     ("Sáng", Theme::light),
     ("Tối", Theme::dark),
     ("Double Commander", Theme::double_commander),
@@ -264,6 +300,12 @@ pub struct Config {
     pub theme: Theme,
     /// Các tab vừa đóng (để mở lại bằng Ctrl+Shift+T)
     pub closed_tabs: Vec<TabSave>,
+    /// Bật màu chữ theo đuôi file (tắt: dùng màu chữ mặc định)
+    pub ext_colors: bool,
+    /// Màu vừa chọn gần đây (bảng chọn màu)
+    pub recent_colors: Vec<Rgb>,
+    /// 16 màu tùy chỉnh của hộp thoại chọn màu Windows
+    pub custom_colors: Vec<u32>,
 }
 
 impl Default for Config {
@@ -376,6 +418,9 @@ impl Default for Config {
             dir_brackets: true,
             theme: Theme::light(),
             closed_tabs: Vec::new(),
+            ext_colors: true,
+            recent_colors: Vec::new(),
+            custom_colors: vec![0xFFFFFF; 16],
         }
     }
 }
@@ -427,7 +472,7 @@ impl Config {
 
     /// Màu chữ theo đuôi file
     pub fn rule_color(&self, ext: &str) -> Option<Rgb> {
-        if ext.is_empty() {
+        if ext.is_empty() || !self.ext_colors {
             return None;
         }
         self.color_rules

@@ -344,6 +344,13 @@ const EN: &[(&str, &str)] = &[
     ("Chữ đường dẫn (đang dùng)", "Path bar text (active)"),
     ("Nền đường dẫn (khung kia)", "Path bar background (inactive)"),
     ("Chữ đường dẫn (khung kia)", "Path bar text (inactive)"),
+    ("Windows (màu hệ thống)", "Windows (system colors)"),
+    ("Bấm vào ô màu để mở bảng chọn màu.", "Click a color box to open the color picker."),
+    ("Dùng màu chữ theo đuôi file (tắt: mọi file dùng màu chữ mặc định)", "Use text colors by extension (off: all files use the default text color)"),
+    ("Màu cơ bản", "Basic colors"),
+    ("Màu gần đây", "Recent colors"),
+    ("Bảng màu Windows…", "Windows color dialog…"),
+    ("Mặc định Windows", "Windows default"),
 ];
 
 #[cfg(test)]
@@ -361,7 +368,7 @@ mod tests {
     #[test]
     fn all_strings_translated() {
         let keys: std::collections::HashSet<&str> = EN.iter().map(|(k, _)| *k).collect();
-        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs")];
+        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs"), include_str!("colorpick.rs")];
         let mut missing = Vec::new();
         for src in srcs {
             for pat in ["tr(\"", "t(\"", "tf(\""] {

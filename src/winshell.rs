@@ -694,6 +694,38 @@ mod imp {
         (p.x, p.y)
     }
 
+    /// Hộp thoại chọn màu của Windows. `custom`: 16 màu tùy chỉnh (giữ lại giữa các lần mở)
+    pub fn choose_color(owner: HWND, init: [u8; 3], custom: &mut [u32; 16]) -> Option<[u8; 3]> {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::UI::Controls::Dialogs::*;
+        let mut cust: [COLORREF; 16] = [COLORREF(0); 16];
+        for (i, v) in custom.iter().enumerate() {
+            cust[i] = COLORREF(*v);
+        }
+        let mut cc = CHOOSECOLORW {
+            lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: owner,
+            rgbResult: COLORREF(init[0] as u32 | (init[1] as u32) << 8 | (init[2] as u32) << 16),
+            lpCustColors: cust.as_mut_ptr(),
+            Flags: CC_RGBINIT | CC_FULLOPEN,
+            ..Default::default()
+        };
+        let ok = unsafe { ChooseColorW(&mut cc) }.as_bool();
+        for (i, v) in cust.iter().enumerate() {
+            custom[i] = v.0;
+        }
+        ok.then(|| {
+            let v = cc.rgbResult.0;
+            [(v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8]
+        })
+    }
+
+    /// Màu hệ thống của Windows (COLOR_WINDOW = 5, COLOR_WINDOWTEXT = 8, COLOR_HIGHLIGHT = 13…)
+    pub fn sys_color(index: i32) -> Option<[u8; 3]> {
+        let v = unsafe { GetSysColor(SYS_COLOR_INDEX(index)) };
+        Some([(v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8])
+    }
+
     pub fn hwnd_from_raw(h: isize) -> HWND {
         HWND(h as *mut _)
     }
@@ -764,6 +796,12 @@ mod imp {
     }
     pub fn client_to_screen(_h: Hwnd, x: i32, y: i32) -> (i32, i32) {
         (x, y)
+    }
+    pub fn choose_color(_h: Hwnd, _i: [u8; 3], _c: &mut [u32; 16]) -> Option<[u8; 3]> {
+        None
+    }
+    pub fn sys_color(_i: i32) -> Option<[u8; 3]> {
+        None
     }
 }
 

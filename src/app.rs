@@ -1,6 +1,7 @@
 //! Giao diện chính: cây thư mục | 2 khung file trên/dưới | khung xem trước
 
 use crate::i18n::{t as tr, tf};
+use crate::colorpick;
 use crate::config::{self, Config, OpenWithApp, PALETTE, QuickItem, QuickKind, Rgb};
 use crate::fsutil::{self, Job, JobKind, Overwrite, SizeCache, fmt_size, path_key};
 use crate::panel::{Panel, SortKey, Tab, normalize};
@@ -2285,35 +2286,40 @@ impl App {
                             }
                         });
                         ui.separator();
-                        let th = &mut self.cfg.theme;
-                        egui::Grid::new("theme").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
-                            let rows: [(&str, &mut Rgb, &str, &mut Rgb); 4] = [
-                                ("Nền danh sách", &mut th.list_bg, "Nền dòng xen kẽ", &mut th.alt_bg),
-                                ("Chữ (file)", &mut th.text, "Chữ (thư mục)", &mut th.dir_text),
-                                ("Thanh chọn (khung đang dùng)", &mut th.cursor_bg, "Chữ trên thanh chọn", &mut th.cursor_text),
-                                ("Khung thanh chọn (khung kia)", &mut th.cursor_inactive, "Viền khung đang dùng", &mut th.panel_border),
+                        let w = config::Theme::windows();
+                        let hwnd = self.hwnd;
+                        let config::Config { theme: th, recent_colors, custom_colors, .. } = &mut self.cfg;
+                        let mut cx = colorpick::Ctx { recent: recent_colors, custom: custom_colors, hwnd };
+                        {
+                            let mut items: Vec<(&str, &mut Rgb, Rgb)> = vec![
+                                ("Chữ (file)", &mut th.text, w.text),
+                                ("Chữ (thư mục)", &mut th.dir_text, w.dir_text),
+                                ("Nền danh sách", &mut th.list_bg, w.list_bg),
+                                ("Nền dòng xen kẽ", &mut th.alt_bg, w.alt_bg),
+                                ("Thanh chọn (khung đang dùng)", &mut th.cursor_bg, w.cursor_bg),
+                                ("Chữ trên thanh chọn", &mut th.cursor_text, w.cursor_text),
+                                ("Khung thanh chọn (khung kia)", &mut th.cursor_inactive, w.cursor_inactive),
+                                ("Viền khung đang dùng", &mut th.panel_border, w.panel_border),
+                                ("Chữ mục đánh dấu", &mut th.marked_text, w.marked_text),
+                                ("Chữ mục đánh dấu trên thanh chọn", &mut th.marked_cursor_text, w.marked_cursor_text),
+                                ("Nền tiêu đề cột", &mut th.header_bg, w.header_bg),
+                                ("Chữ tiêu đề cột", &mut th.header_text, w.header_text),
+                                ("Nền đường dẫn (đang dùng)", &mut th.path_active_bg, w.path_active_bg),
+                                ("Chữ đường dẫn (đang dùng)", &mut th.path_active_text, w.path_active_text),
+                                ("Nền đường dẫn (khung kia)", &mut th.path_inactive_bg, w.path_inactive_bg),
+                                ("Chữ đường dẫn (khung kia)", &mut th.path_inactive_text, w.path_inactive_text),
                             ];
-                            for (a, ca, b, cb) in rows {
-                                ui.label(tr(a));
-                                changed |= ui.color_edit_button_srgb(ca).changed();
-                                ui.label(tr(b));
-                                changed |= ui.color_edit_button_srgb(cb).changed();
-                                ui.end_row();
-                            }
-                            let rows2: [(&str, &mut Rgb, &str, &mut Rgb); 4] = [
-                                ("Chữ mục đánh dấu", &mut th.marked_text, "Chữ mục đánh dấu trên thanh chọn", &mut th.marked_cursor_text),
-                                ("Nền tiêu đề cột", &mut th.header_bg, "Chữ tiêu đề cột", &mut th.header_text),
-                                ("Nền đường dẫn (đang dùng)", &mut th.path_active_bg, "Chữ đường dẫn (đang dùng)", &mut th.path_active_text),
-                                ("Nền đường dẫn (khung kia)", &mut th.path_inactive_bg, "Chữ đường dẫn (khung kia)", &mut th.path_inactive_text),
-                            ];
-                            for (a, ca, b, cb) in rows2 {
-                                ui.label(tr(a));
-                                changed |= ui.color_edit_button_srgb(ca).changed();
-                                ui.label(tr(b));
-                                changed |= ui.color_edit_button_srgb(cb).changed();
-                                ui.end_row();
-                            }
-                        });
+                            ui.weak(tr("Bấm vào ô màu để mở bảng chọn màu."));
+                            egui::Grid::new("theme").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+                                for (i, (label, c, def)) in items.iter_mut().enumerate() {
+                                    ui.label(tr(label));
+                                    changed |= colorpick::field(ui, c, Some(*def), &mut cx);
+                                    if i % 2 == 1 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                        }
                         changed |= ui.checkbox(&mut th.alt_rows, tr("Tô màu dòng xen kẽ")).changed();
                         if ui.checkbox(&mut th.dark_ui, tr("Menu và nút kiểu tối")).changed() {
                             self.cfg.dark_mode = self.cfg.theme.dark_ui;
@@ -2325,10 +2331,17 @@ impl App {
                     }
                     SettingsTab::Colors => {
                         ui.weak(tr("Tô màu chữ theo loại file trong danh sách."));
+                        changed |= ui
+                            .checkbox(&mut self.cfg.ext_colors, tr("Dùng màu chữ theo đuôi file (tắt: mọi file dùng màu chữ mặc định)"))
+                            .changed();
                         let mut del = None;
                         egui::Grid::new("cr").num_columns(4).striped(true).show(ui, |ui| {
-                            for (i, r) in self.cfg.color_rules.iter_mut().enumerate() {
-                                changed |= ui.color_edit_button_srgb(&mut r.color).changed();
+                            let wtext = config::Theme::windows().text;
+                            let hwnd = self.hwnd;
+                            let config::Config { color_rules, recent_colors, custom_colors, .. } = &mut self.cfg;
+                            let mut cx = colorpick::Ctx { recent: recent_colors, custom: custom_colors, hwnd };
+                            for (i, r) in color_rules.iter_mut().enumerate() {
+                                changed |= colorpick::field(ui, &mut r.color, Some(wtext), &mut cx);
                                 changed |= ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(110.0)).changed();
                                 changed |= ui.add(egui::TextEdit::singleline(&mut r.extensions).desired_width(300.0)).changed();
                                 if ui.small_button("✖").clicked() {
@@ -2354,9 +2367,12 @@ impl App {
                         ui.weak(tr("Các file/thư mục bạn đã tô màu (chuột phải › Tô màu, hoặc Ctrl+1…8, Ctrl+0 để bỏ)."));
                         let mut del = None;
                         let mut goto = None;
-                        for (k, c) in self.cfg.highlights.iter_mut() {
+                        let hwnd = self.hwnd;
+                        let config::Config { highlights, recent_colors, custom_colors, .. } = &mut self.cfg;
+                        let mut cx = colorpick::Ctx { recent: recent_colors, custom: custom_colors, hwnd };
+                        for (k, c) in highlights.iter_mut() {
                             ui.horizontal(|ui| {
-                                changed |= ui.color_edit_button_srgb(c).changed();
+                                changed |= colorpick::field(ui, c, None, &mut cx);
                                 if ui.link(k.as_str()).clicked() {
                                     goto = Some(k.clone());
                                 }

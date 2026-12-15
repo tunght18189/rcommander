@@ -53,7 +53,9 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Mở lại tab vừa đóng**: Ctrl+Shift+T, nhớ 20 tab gần nhất.
 
 **Màu sắc** (Cấu hình › Cài đặt › Màu sắc)
-- Mẫu có sẵn: Sáng, Tối, Double Commander, Directory Opus, Norton / Far.
+- Mẫu có sẵn: **Windows (màu hệ thống)** (lấy màu chữ, nền và thanh chọn đang cài trong Windows), Sáng, Tối, Double Commander, Directory Opus, Norton / Far.
+- **Bảng chọn màu**: bấm vào ô màu để mở lưới 48 màu cơ bản, màu gần đây, mã hex, bánh xe màu, **hộp thoại chọn màu của Windows** và nút **Mặc định Windows** cho từng màu.
+- Tắt được màu chữ theo đuôi file (Cài đặt › Màu theo đuôi file) để mọi file dùng màu chữ mặc định.
 - Chỉnh từng màu: nền danh sách, dòng xen kẽ, chữ file, chữ thư mục, **thanh chọn** (khung đang dùng) và chữ trên thanh chọn, khung thanh chọn ở khung kia, chữ mục đánh dấu, tiêu đề cột, thanh đường dẫn, viền khung đang dùng. Menu và nút kiểu tối.
 
 **Tô màu (highlight)**

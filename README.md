@@ -25,6 +25,8 @@ Có hai bản, cả hai đều không cần cài đặt và không cần DLL đi
 
 Nếu `RCommander.exe` không mở được, thường gặp ở máy cũ, máy ảo hoặc khi dùng qua Remote Desktop, hãy dùng **`RCommander-OpenGL.exe`**. Đây là cùng một chương trình, chỉ khác cách vẽ giao diện. Bản portable cũng có sẵn cả hai file này.
 
+**Ghim lên taskbar:** từ bản 0.6.1, file .exe có icon riêng. Nếu trước đó bạn đã ghim bản cũ (icon trống), hãy bỏ ghim (Unpin from taskbar) rồi chạy bản mới và ghim lại.
+
 **Cập nhật bản portable:** giải nén bản mới rồi chép đè vào thư mục cũ. File `config.json` (cài đặt của bạn) không có trong gói `.zip` nên không bị ghi đè. Các tùy chọn mới tự nhận giá trị mặc định, các thiết lập cũ vẫn giữ nguyên. Với bản thường cũng vậy: chỉ cần thay file `.exe`.
 
 Bạn cũng có thể biến bản thường thành portable: tạo một file tên `portable` (không có đuôi) đặt cạnh `RCommander.exe`.
@@ -139,6 +141,7 @@ Hoặc build bằng lệnh cargo:
 | `src/preview.rs` | Khung xem trước (luồng nền đọc file) |
 | `src/platform.rs` | Tích hợp Windows: clipboard file, Properties, chạy chương trình, font |
 | `src/config.rs` | Cấu hình JSON, chế độ portable, bảng màu |
+| `resources/` | Icon (`rcommander.ico`, `icon-256.png`, script vẽ `make_icon.py`), manifest Windows; `build.rs` nhúng chúng vào .exe |
 | `src/i18n.rs` | Bảng dịch tiếng Anh. Thêm chuỗi mới: viết `tr("…")` trong mã rồi thêm một dòng vào bảng `EN` |
 
 Giao diện dùng thư viện [egui](https://github.com/emilk/egui) (bản 0.38).

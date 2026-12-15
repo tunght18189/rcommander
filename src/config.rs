@@ -89,6 +89,8 @@ pub struct Config {
     /// Dùng Preview Handler của Windows cho PDF, Office…
     pub shell_preview: bool,
     pub show_icons: bool,
+    /// Chuột phải hiện menu của Windows (có thêm các mục của RCommander)
+    pub native_menu: bool,
 }
 
 impl Default for Config {
@@ -196,6 +198,7 @@ impl Default for Config {
             show_preview: true,
             shell_preview: true,
             show_icons: true,
+            native_menu: true,
         }
     }
 }

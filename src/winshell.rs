@@ -14,6 +14,30 @@ pub struct Rgba {
     pub px: Vec<u8>,
 }
 
+/// Mục do RCommander thêm vào menu chuột phải của Windows
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum MenuEntry {
+    Item { id: u32, text: String },
+    Sub { text: String, items: Vec<MenuEntry> },
+    Separator,
+}
+
+/// Kết quả của menu chuột phải
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum MenuOutcome {
+    /// Người dùng chọn một mục của RCommander
+    Ours(u32),
+    /// Lệnh "Đổi tên" của Windows: RCommander tự xử lý
+    Rename,
+    /// Lệnh "Mở" trên thư mục: mở trong khung thay vì Explorer
+    OpenFolder,
+    /// Windows đã thực hiện lệnh (vd: xóa, nén, gửi…) – nên làm mới danh sách
+    Invoked,
+    Cancelled,
+    /// Không tạo được menu của Windows
+    Failed,
+}
+
 /// Các đuôi file có icon riêng cho từng file (không dùng chung theo đuôi)
 pub fn icon_is_per_file(ext: &str) -> bool {
     matches!(ext, "exe" | "ico" | "lnk" | "url" | "cur" | "ani" | "scr" | "msc" | "appref-ms" | "cpl")
@@ -30,7 +54,7 @@ mod imp {
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES};
     use windows::Win32::System::Com::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus};
     use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
     use windows::Win32::UI::Shell::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
@@ -350,6 +374,251 @@ mod imp {
         }
     }
 
+
+    // -----------------------------------------------------------------------
+    // Menu chuột phải của Windows (IContextMenu) + kéo file ra ngoài (SHDoDragDrop)
+
+    use super::{MenuEntry, MenuOutcome};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, IDropSource};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::core::PCSTR;
+
+    const SHELL_FIRST: u32 = 1;
+    const SHELL_LAST: u32 = 0x7FFF;
+    const OURS_FIRST: u32 = 0x8000;
+
+    thread_local! {
+        static MENU_CM: std::cell::RefCell<Option<IContextMenu>> = const { std::cell::RefCell::new(None) };
+        static MENU_HWND: std::cell::Cell<Option<isize>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Cửa sổ ẩn nhận các thông điệp của menu (để menu con "Send to", "Open with", icon… hoạt động)
+    unsafe extern "system" fn menu_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        const WM_DRAWITEM: u32 = 0x002B;
+        const WM_MEASUREITEM: u32 = 0x002C;
+        const WM_MENUCHAR: u32 = 0x0120;
+        const WM_MENUSELECT: u32 = 0x011F;
+        if matches!(msg, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR | WM_MENUSELECT) {
+            let r = MENU_CM.with(|c| {
+                let cm = c.borrow();
+                let cm = cm.as_ref()?;
+                if let Ok(cm3) = cm.cast::<IContextMenu3>() {
+                    let mut res = LRESULT(0);
+                    if unsafe { cm3.HandleMenuMsg2(msg, wp, lp, Some(&mut res)) }.is_ok() {
+                        return Some(res);
+                    }
+                }
+                if let Ok(cm2) = cm.cast::<IContextMenu2>()
+                    && unsafe { cm2.HandleMenuMsg(msg, wp, lp) }.is_ok()
+                {
+                    return Some(LRESULT(0));
+                }
+                None
+            });
+            if let Some(r) = r {
+                return r;
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    fn menu_owner() -> Option<HWND> {
+        if let Some(h) = MENU_HWND.with(|c| c.get()) {
+            return Some(HWND(h as *mut _));
+        }
+        unsafe {
+            let class = w!("RCommanderMenuHost");
+            let wc = WNDCLASSW { lpfnWndProc: Some(menu_wndproc), lpszClassName: class, ..Default::default() };
+            RegisterClassW(&wc);
+            let h = CreateWindowExW(
+                Default::default(),
+                class,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .ok()?;
+            MENU_HWND.with(|c| c.set(Some(h.0 as isize)));
+            Some(h)
+        }
+    }
+
+    /// Danh sách PIDL tuyệt đối (tự giải phóng)
+    struct Pidls(Vec<*mut ITEMIDLIST>);
+    impl Drop for Pidls {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                unsafe { ILFree(Some(*p as *const _)) };
+            }
+        }
+    }
+
+    fn shell_items(files: &[PathBuf]) -> Option<(IShellItemArray, Pidls)> {
+        let mut pidls = Pidls(Vec::new());
+        for f in files {
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            let w = HSTRING::from(f.as_os_str());
+            unsafe { SHParseDisplayName(&w, None, &mut pidl, 0, None).ok()? };
+            pidls.0.push(pidl);
+        }
+        if pidls.0.is_empty() {
+            return None;
+        }
+        let list: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|p| *p as *const _).collect();
+        let arr = unsafe { SHCreateShellItemArrayFromIDLists(&list).ok()? };
+        Some((arr, pidls))
+    }
+
+    fn append_entries(menu: HMENU, entries: &[MenuEntry]) {
+        unsafe {
+            for e in entries {
+                match e {
+                    MenuEntry::Item { id, text } => {
+                        let _ = AppendMenuW(menu, MF_STRING, (OURS_FIRST + id) as usize, &HSTRING::from(text.as_str()));
+                    }
+                    MenuEntry::Separator => {
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    }
+                    MenuEntry::Sub { text, items } => {
+                        if let Ok(sub) = CreatePopupMenu() {
+                            append_entries(sub, items);
+                            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &HSTRING::from(text.as_str()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hiện menu chuột phải của Windows cho các file (cùng thư mục), có thêm các mục của RCommander ở đầu.
+    /// `at`: vị trí trên màn hình (pixel); None = vị trí chuột.
+    pub fn show_context_menu(main: HWND, files: &[PathBuf], extra: &[MenuEntry], at: Option<(i32, i32)>, extended: bool) -> MenuOutcome {
+        let Some(owner) = menu_owner() else { return MenuOutcome::Failed };
+        let Some((arr, _pidls)) = shell_items(files) else { return MenuOutcome::Failed };
+        let cm: IContextMenu = match unsafe { arr.BindToHandler(None, &BHID_SFUIObject) } {
+            Ok(c) => c,
+            Err(_) => return MenuOutcome::Failed,
+        };
+        let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return MenuOutcome::Failed };
+        append_entries(menu, extra);
+        if !extra.is_empty() {
+            unsafe {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+        }
+        let flags = CMF_NORMAL | CMF_EXPLORE | CMF_CANRENAME | if extended { CMF_EXTENDEDVERBS } else { 0 };
+        let idx = unsafe { GetMenuItemCount(Some(menu)) }.max(0) as u32;
+        if unsafe { cm.QueryContextMenu(menu, idx, SHELL_FIRST, SHELL_LAST, flags) }.is_err() {
+            unsafe {
+                let _ = DestroyMenu(menu);
+            }
+            return MenuOutcome::Failed;
+        }
+        let (x, y) = at.unwrap_or_else(|| {
+            let mut p = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut p);
+            }
+            (p.x, p.y)
+        });
+        MENU_CM.with(|c| *c.borrow_mut() = Some(cm.clone()));
+        let cmd = unsafe {
+            let _ = SetForegroundWindow(owner);
+            let r = TrackPopupMenuEx(menu, TPM_RETURNCMD.0 | TPM_RIGHTBUTTON.0, x, y, owner, None);
+            let _ = PostMessageW(Some(owner), 0, WPARAM(0), LPARAM(0)); // WM_NULL
+            r.0 as u32
+        };
+        MENU_CM.with(|c| *c.borrow_mut() = None);
+        let out = if cmd == 0 {
+            MenuOutcome::Cancelled
+        } else if cmd >= OURS_FIRST {
+            MenuOutcome::Ours(cmd - OURS_FIRST)
+        } else {
+            let off = (cmd - SHELL_FIRST) as usize;
+            let mut buf = [0u16; 64];
+            let verb = unsafe {
+                cm.GetCommandString(off, GCS_VERBW, None, windows::core::PSTR(buf.as_mut_ptr() as *mut u8), buf.len() as u32)
+                    .ok()
+                    .map(|_| String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]).to_lowercase())
+                    .unwrap_or_default()
+            };
+            let all_dirs = files.iter().all(|f| f.is_dir());
+            if verb == "rename" {
+                MenuOutcome::Rename
+            } else if all_dirs && files.len() == 1 && (verb == "open" || verb == "explore") {
+                MenuOutcome::OpenFolder
+            } else {
+                let dir = files[0].parent().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
+                let mut info = CMINVOKECOMMANDINFOEX {
+                    cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                    fMask: 0x4000 /* CMIC_MASK_UNICODE */ | CMIC_MASK_PTINVOKE,
+                    hwnd: main,
+                    lpVerb: PCSTR(off as *const u8),
+                    lpVerbW: PCWSTR(off as *const u16),
+                    lpDirectoryW: PCWSTR(dir.as_ptr()),
+                    nShow: SW_SHOWNORMAL.0,
+                    ptInvoke: POINT { x, y },
+                    ..Default::default()
+                };
+                unsafe {
+                    if GetKeyState(0x10) < 0 {
+                        info.fMask |= CMIC_MASK_SHIFT_DOWN;
+                    }
+                    if GetKeyState(0x11) < 0 {
+                        info.fMask |= CMIC_MASK_CONTROL_DOWN;
+                    }
+                    let _ = cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO);
+                }
+                MenuOutcome::Invoked
+            }
+        };
+        unsafe {
+            let _ = DestroyMenu(menu);
+            let _ = SetForegroundWindow(main);
+            // menu đã "nuốt" sự kiện nhả chuột phải: báo lại cho cửa sổ chính
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(main, &mut p);
+            let lp = LPARAM(((p.y as u16 as isize) << 16) | (p.x as u16 as isize));
+            let _ = PostMessageW(Some(main), 0x0205 /* WM_RBUTTONUP */, WPARAM(0), lp);
+        }
+        out
+    }
+
+    /// Kéo file ra cửa sổ khác (Explorer, Desktop, email, chat…). Trả về hiệu ứng: 1 = chép, 2 = di chuyển, 4 = shortcut.
+    pub fn drag_out(main: HWND, files: &[PathBuf]) -> Option<u32> {
+        let (arr, _pidls) = shell_items(files)?;
+        let data: IDataObject = unsafe { arr.BindToHandler(None, &BHID_DataObject).ok()? };
+        let effects: DROPEFFECT = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0 | DROPEFFECT_LINK.0);
+        let r = unsafe { SHDoDragDrop(Some(main), &data, None::<&IDropSource>, effects) };
+        // OLE đã "nuốt" sự kiện nhả chuột: báo lại cho cửa sổ để egui không tưởng chuột vẫn đang giữ
+        unsafe {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(main, &mut p);
+            let lp = LPARAM(((p.y as u16 as isize) << 16) | (p.x as u16 as isize));
+            let _ = PostMessageW(Some(main), 0x0202 /* WM_LBUTTONUP */, WPARAM(0), lp);
+        }
+        r.ok().map(|e| e.0)
+    }
+
+    /// Chuyển tọa độ trong cửa sổ (pixel vật lý) sang tọa độ màn hình
+    pub fn client_to_screen(h: HWND, x: i32, y: i32) -> (i32, i32) {
+        let mut p = POINT { x, y };
+        unsafe {
+            let _ = ClientToScreen(h, &mut p);
+        }
+        (p.x, p.y)
+    }
+
     pub fn hwnd_from_raw(h: isize) -> HWND {
         HWND(h as *mut _)
     }
@@ -405,6 +674,21 @@ mod imp {
     }
     pub fn cursor_in_client(_h: Hwnd) -> Option<(f32, f32)> {
         None
+    }
+    pub fn show_context_menu(
+        _m: Hwnd,
+        _f: &[std::path::PathBuf],
+        _e: &[super::MenuEntry],
+        _at: Option<(i32, i32)>,
+        _x: bool,
+    ) -> super::MenuOutcome {
+        super::MenuOutcome::Failed
+    }
+    pub fn drag_out(_m: Hwnd, _f: &[std::path::PathBuf]) -> Option<u32> {
+        None
+    }
+    pub fn client_to_screen(_h: Hwnd, x: i32, y: i32) -> (i32, i32) {
+        (x, y)
     }
 }
 

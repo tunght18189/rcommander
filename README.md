@@ -63,6 +63,10 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 **Thao tác file**
 - F5 sao chép, F6 di chuyển (chạy nền, có tiến trình và nút Hủy), F7 tạo thư mục, F2 đổi tên, F8/Del xóa vào Thùng rác, Shift+Del xóa vĩnh viễn.
 - **Kéo thả**: kéo file sang khung kia hoặc vào một thư mục để sao chép (giữ Shift để di chuyển). Thả file từ Explorer vào khung để sao chép vào đó.
+- **Kéo file ra ngoài cửa sổ**: kéo từ RCommander sang Explorer, Desktop, Zalo, Outlook, trình duyệt… để sao chép, di chuyển hoặc đính kèm. Kéo giữa hai cửa sổ RCommander cũng được.
+- **Menu chuột phải của Windows**: có đủ các mục giống Explorer (NanaZip/7‑Zip, OneDrive, PDF‑XChange, Send to, Open with…). RCommander chèn thêm các mục riêng lên đầu menu:
+  mở bằng ứng dụng đã cấu hình hoặc ứng dụng trên thanh công cụ, tô màu, sao chép/di chuyển sang khung kia, chép đường dẫn.
+  Shift+chuột phải hiện thêm lệnh mở rộng (giống Explorer). Shift+F10 mở menu bằng bàn phím. Có thể tắt trong Cài đặt › Chung để dùng menu riêng của RCommander.
 - Ctrl+C / Ctrl+X / Ctrl+V dùng chung clipboard với Windows Explorer. Alt+Enter mở Properties.
 - Gõ chữ để tìm nhanh, Ctrl+F để lọc, Space trên thư mục để tính dung lượng.
 - Danh sách tự làm mới khi thư mục thay đổi. Đọc ổ mạng `\\server\share` ở luồng nền nên không làm treo giao diện.
@@ -116,6 +120,8 @@ Giao diện dùng thư viện [egui](https://github.com/emilk/egui) (bản 0.38)
 **Language:** *View › 🌐 Ngôn ngữ / Language*, or *Settings › Options… › General*. The choices are Auto (follows Windows), Tiếng Việt, and English. The change applies immediately.
 
 **Layout:** a folder tree on the left (F9), two file panels stacked vertically, and a full-height preview pane on the right (Ctrl+Q). The preview follows the selected file in whichever panel is active. PDF and Office files are shown with Windows' own preview handlers, the same ones File Explorer uses. File icons come from the default Windows applications.
+
+**Drag & context menu:** drag files out to Explorer, the Desktop or any app. Right-click shows the full Windows Explorer context menu, with RCommander's own items added on top: open with configured or toolbar apps, highlight, copy or move to the other panel, copy path. Shift+F10 opens it from the keyboard.
 
 **Toolbar:** drag an .exe, .lnk or folder from Explorer onto the toolbar to add a button. Select files and click an app button to open them with that app, or drag files from a panel onto the button.
 

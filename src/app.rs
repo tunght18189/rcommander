@@ -70,6 +70,7 @@ enum Action {
     QuickWithFiles { i: usize, files: Vec<PathBuf> },
     DropCopy { files: Vec<PathBuf>, dest: PathBuf, kind: JobKind },
     DropOnToolbar(Vec<PathBuf>),
+    NativeMenu { p: usize, keyboard: bool },
 }
 
 /// Đang kéo file từ một khung
@@ -138,6 +139,11 @@ pub struct App {
     panel_rects: [Rect; 2],
     drag: Option<DragState>,
     drop_row: Option<PathBuf>,
+    /// vị trí dòng con trỏ của mỗi khung (để mở menu bằng bàn phím)
+    cursor_rects: [Rect; 2],
+    /// menu dự phòng của RCommander khi không mở được menu Windows
+    fallback_menu: Option<(usize, Pos2)>,
+    refresh_at: Option<Instant>,
 }
 
 fn c32(c: Rgb) -> Color32 {
@@ -206,6 +212,9 @@ impl App {
             panel_rects: [Rect::NOTHING; 2],
             drag: None,
             drop_row: None,
+            cursor_rects: [Rect::NOTHING; 2],
+            fallback_menu: None,
+            refresh_at: None,
             cfg,
         }
     }
@@ -368,6 +377,7 @@ impl App {
                         fsutil::spawn_dir_size(e.path.clone(), self.sizes.clone(), ctx.clone());
                     }
                 }
+                (Key::F10, false, true, false) => actions.push(Action::NativeMenu { p: self.active, keyboard: true }),
                 (Key::F2, false, false, false) | (Key::F6, false, true, false) => actions.push(Action::Rename),
                 (Key::F3, false, false, false) => actions.push(Action::View),
                 (Key::F4, false, false, false) => actions.push(Action::Edit),
@@ -837,7 +847,10 @@ impl App {
                 }
             }
             Action::DropCopy { files, dest, kind } => {
-                let files: Vec<PathBuf> = files.into_iter().filter(|f| path_key(f) != path_key(&dest)).collect();
+                let files: Vec<PathBuf> = files
+                    .into_iter()
+                    .filter(|f| path_key(f) != path_key(&dest) && f.parent().is_none_or(|pp| path_key(pp) != path_key(&dest)))
+                    .collect();
                 // nhiều file thả cùng lúc có thể đến ở các khung hình liên tiếp: gộp vào hộp thoại đang mở
                 if let Some(Dialog::CopyMove { sources, dest: d, .. }) = &mut self.dialog
                     && path_key(Path::new(d.as_str())) == path_key(&dest)
@@ -851,6 +864,50 @@ impl App {
                 }
                 if !files.is_empty() {
                     self.open_dialog(Dialog::CopyMove { kind, sources: files, dest: dest.display().to_string(), overwrite: Overwrite::Skip });
+                }
+            }
+            Action::NativeMenu { p, keyboard } => {
+                self.active = p;
+                let files = self.tab().targets();
+                if files.is_empty() {
+                    return;
+                }
+                let (entries, table) = self.menu_entries(&files);
+                let at = if keyboard {
+                    let r = self.cursor_rects[p];
+                    let ppp = ctx.pixels_per_point();
+                    self.hwnd.map(|h| winshell::client_to_screen(h, ((r.min.x + 40.0) * ppp) as i32, (r.max.y * ppp) as i32))
+                } else {
+                    None
+                };
+                let Some(hwnd) = self.hwnd else {
+                    self.fallback_menu = ctx.pointer_latest_pos().map(|pos| (p, pos));
+                    return;
+                };
+                let shift = ctx.input(|i| i.modifiers.shift);
+                match winshell::show_context_menu(hwnd, &files, &entries, at, shift) {
+                    winshell::MenuOutcome::Ours(id) => {
+                        if let Some(a) = table.into_iter().nth(id as usize) {
+                            self.apply(a, ctx);
+                        }
+                    }
+                    winshell::MenuOutcome::Rename => self.apply(Action::Rename, ctx),
+                    winshell::MenuOutcome::OpenFolder => {
+                        let path = files[0].clone();
+                        self.navigate(p, path, None, ctx);
+                    }
+                    winshell::MenuOutcome::Invoked => {
+                        self.refresh_at = Some(Instant::now() + std::time::Duration::from_millis(600));
+                    }
+                    winshell::MenuOutcome::Cancelled => {}
+                    winshell::MenuOutcome::Failed => {
+                        let pos = if keyboard {
+                            Some(self.cursor_rects[p].left_bottom())
+                        } else {
+                            ctx.pointer_latest_pos()
+                        };
+                        self.fallback_menu = pos.map(|pos| (p, pos));
+                    }
                 }
             }
             Action::DropOnToolbar(files) => {
@@ -1598,6 +1655,8 @@ impl App {
         let drag_pos = if self.drag.is_some() { ui.ctx().pointer_latest_pos() } else { None };
         let drag_keys: HashSet<String> = self.drag.as_ref().map(|d| d.files.iter().map(|f| path_key(f)).collect()).unwrap_or_default();
         let mut drop_row: Option<PathBuf> = None;
+        let native_menu = cfg.native_menu && cfg!(windows);
+        let mut cursor_rect = Rect::NOTHING;
         let out = {
             let tab_ref: &Tab = tab;
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1695,14 +1754,23 @@ impl App {
                     if resp.double_clicked() {
                         acts.push(Action::Open { p, row });
                     }
+                    if is_cur {
+                        cursor_rect = r;
+                    }
+                    let native = native_menu && !e.is_parent;
                     if resp.secondary_clicked() {
                         if !selected {
                             acts.push(Action::RightClick { p, row });
                         } else {
                             acts.push(Action::SetActive(p));
                         }
+                        if native {
+                            acts.push(Action::NativeMenu { p, keyboard: false });
+                        }
                     }
-                    resp.context_menu(|ui| file_context_menu(ui, p, e, cfg, acts));
+                    if !native {
+                        resp.context_menu(|ui| file_context_menu(ui, p, e, cfg, acts));
+                    }
                 }
             })
         };
@@ -1710,6 +1778,7 @@ impl App {
         if drop_row.is_some() {
             self.drop_row = drop_row;
         }
+        self.cursor_rects[p] = cursor_rect;
         self.panel_rects[p] = rect;
         let tab = self.panels[p].tab_mut();
         tab.scroll_y = out.state.clamped_offset().y;
@@ -1957,6 +2026,9 @@ impl App {
                             .checkbox(&mut self.cfg.shell_preview, tr("Dùng trình xem trước của Windows cho PDF, Word, Excel… (giống Explorer)"))
                             .changed();
                         changed |= ui.checkbox(&mut self.cfg.show_icons, tr("Icon file theo Windows")).changed();
+                        changed |= ui
+                            .checkbox(&mut self.cfg.native_menu, tr("Chuột phải hiện menu của Windows (Shift+chuột phải: thêm lệnh mở rộng)"))
+                            .changed();
                         changed |= ui.checkbox(&mut self.cfg.tree_follow, tr("Cây thư mục tự theo thư mục hiện tại")).changed();
                         if ui.checkbox(&mut self.cfg.dark_mode, tr("Giao diện tối")).changed() {
                             apply_style(ctx, &self.cfg);
@@ -2161,6 +2233,77 @@ impl App {
         }
     }
 
+    /// Các mục RCommander chèn vào đầu menu chuột phải của Windows
+    fn menu_entries(&self, files: &[PathBuf]) -> (Vec<winshell::MenuEntry>, Vec<Action>) {
+        use winshell::MenuEntry as M;
+        let mut table: Vec<Action> = Vec::new();
+        let add = |table: &mut Vec<Action>, text: String, a: Action| {
+            table.push(a);
+            M::Item { id: (table.len() - 1) as u32, text }
+        };
+        let mut out = Vec::new();
+        let single_dir = files.len() == 1 && files[0].is_dir();
+        if single_dir {
+            out.push(add(&mut table, tr("Mở trong tab mới").into(), Action::NavigateNewTab { p: self.active, path: files[0].clone() }));
+            out.push(add(&mut table, tr("Mở ở khung kia").into(), Action::NavigateOther(files[0].clone())));
+        }
+        // ứng dụng
+        let ext = files[0].extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let mut apps = Vec::new();
+        for (i, a) in self.cfg.open_with.iter().enumerate() {
+            if a.extensions.trim().is_empty() || config::ext_in_list(&ext, &a.extensions) {
+                apps.push(add(&mut table, a.name.clone(), Action::OpenWith(i)));
+            }
+        }
+        let quick_apps: Vec<(usize, &QuickItem)> =
+            self.cfg.quick_items.iter().enumerate().filter(|(_, q)| q.kind == QuickKind::App).collect();
+        if !quick_apps.is_empty() && !apps.is_empty() {
+            apps.push(M::Separator);
+        }
+        for (i, q) in quick_apps {
+            apps.push(add(&mut table, q.name.clone(), Action::QuickWithFiles { i, files: files.to_vec() }));
+        }
+        if !apps.is_empty() {
+            apps.push(M::Separator);
+        }
+        apps.push(add(&mut table, tr("Sửa danh sách…").into(), Action::OpenSettings));
+        out.push(M::Sub { text: tr("Mở bằng (RCommander)").into(), items: apps });
+        // tô màu
+        let mut hl = Vec::new();
+        for (i, (name, c)) in PALETTE.iter().enumerate() {
+            hl.push(add(&mut table, format!("{}\tCtrl+{}", tr(name), i + 1), Action::Highlight(Some(*c))));
+        }
+        hl.push(M::Separator);
+        hl.push(add(&mut table, format!("{}\tCtrl+0", tr("Bỏ tô màu")), Action::Highlight(None)));
+        out.push(M::Sub { text: tr("Tô màu đánh dấu").into(), items: hl });
+        out.push(add(&mut table, format!("{}\tF5", tr("Sao chép sang khung kia")), Action::Copy));
+        out.push(add(&mut table, format!("{}\tF6", tr("Di chuyển sang khung kia")), Action::Move));
+        out.push(add(&mut table, format!("{}\tCtrl+Shift+C", tr("Chép đường dẫn")), Action::CopyPathText));
+        (out, table)
+    }
+
+    /// Menu dự phòng (của RCommander) khi không mở được menu Windows
+    fn fallback_menu_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Action>) {
+        let Some((p, pos)) = self.fallback_menu else { return };
+        let Some(e) = self.panels[p].tab().current().cloned() else {
+            self.fallback_menu = None;
+            return;
+        };
+        let before = acts.len();
+        let r = egui::Area::new(egui::Id::unique("fallback-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    file_context_menu(ui, p, &e, &self.cfg, acts);
+                });
+            });
+        let clicked_outside = ctx.input(|i| i.pointer.any_pressed()) && !r.response.rect.contains(ctx.pointer_latest_pos().unwrap_or_default());
+        if acts.len() > before || clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.fallback_menu = None;
+        }
+    }
+
     /// Vị trí chuột hiện tại (theo hệ điều hành) – dùng khi thả file từ Explorer
     fn os_cursor_pos(&self, ctx: &egui::Context) -> Option<Pos2> {
         let h = self.hwnd?;
@@ -2323,6 +2466,26 @@ impl eframe::App for App {
         self.dialogs(&ctx, &mut acts);
         self.settings_window(&ctx);
         self.viewer_window(&ctx, external);
+        self.fallback_menu_ui(&ctx, &mut acts);
+        if self.refresh_at.is_some_and(|t| Instant::now() >= t) {
+            self.refresh_at = None;
+            acts.push(Action::Refresh);
+        } else if self.refresh_at.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        // --- kéo file ra ngoài cửa sổ (Explorer, Desktop, Zalo, Outlook…)
+        if self.drag.is_some()
+            && let Some(h) = self.hwnd
+            && let Some(pos) = self.os_cursor_pos(&ctx)
+            && !ctx.content_rect().shrink(2.0).contains(pos)
+            && ctx.input(|i| i.pointer.primary_down())
+        {
+            let d = self.drag.take().unwrap();
+            if winshell::drag_out(h, &d.files).is_some() {
+                self.refresh_at = Some(Instant::now() + std::time::Duration::from_millis(400));
+            }
+        }
 
         // --- kéo file trong chương trình
         if self.drag.is_some() {
@@ -2449,6 +2612,8 @@ const KEYS: &[(&str, &str)] = &[
     ("Alt+Enter", "Thuộc tính (Properties)"),
     ("Ctrl+Q", "Bật/tắt khung xem trước"),
     ("F9", "Bật/tắt cây thư mục"),
+    ("Shift+F10", "Menu chuột phải của Windows"),
+    ("Kéo file ra Explorer / Desktop / ứng dụng khác", "Sao chép, di chuyển hoặc đính kèm file"),
     ("Kéo file vào nút ứng dụng / khung kia", "Mở bằng ứng dụng, hoặc sao chép (Shift: di chuyển)"),
 ];
 
@@ -2478,6 +2643,7 @@ fn is_our_key(k: Key, m: Modifiers) -> bool {
         ArrowLeft | ArrowRight => m.alt,
         A | I | T | W | R | H | U | F | D | O | Q | Equals | C | X | V | L | Backslash => ctrl,
         F9 => true,
+        F10 => m.shift,
         _ => ctrl && digit(k).is_some(),
     }
 }
@@ -2585,11 +2751,21 @@ fn file_context_menu(ui: &mut egui::Ui, p: usize, e: &fsutil::Entry, cfg: &Confi
         .enumerate()
         .filter(|(_, a)| a.extensions.trim().is_empty() || config::ext_in_list(&e.ext, &a.extensions))
         .collect();
-    if !apps.is_empty() {
+    let quick: Vec<(usize, &QuickItem)> = cfg.quick_items.iter().enumerate().filter(|(_, q)| q.kind == QuickKind::App).collect();
+    if !apps.is_empty() || !quick.is_empty() {
         ui.menu_button(tr("Mở bằng"), |ui| {
             for (i, a) in apps {
                 if ui.button(&a.name).clicked() {
                     acts.push(Action::OpenWith(i));
+                    ui.close();
+                }
+            }
+            if !quick.is_empty() {
+                ui.separator();
+            }
+            for (i, q) in quick {
+                if ui.button(&q.name).clicked() {
+                    acts.push(Action::Quick(i));
                     ui.close();
                 }
             }

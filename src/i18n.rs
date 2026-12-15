@@ -302,6 +302,13 @@ const EN: &[(&str, &str)] = &[
     ("Bật/tắt cây thư mục", "Show / hide folder tree"),
     ("Kéo file vào nút ứng dụng / khung kia", "Drag files onto an app button / the other panel"),
     ("Mở bằng ứng dụng, hoặc sao chép (Shift: di chuyển)", "Open with that app, or copy (Shift: move)"),
+    ("Chuột phải hiện menu của Windows (Shift+chuột phải: thêm lệnh mở rộng)", "Right-click shows the Windows menu (Shift+right-click: extended commands)"),
+    ("Mở bằng (RCommander)", "Open with (RCommander)"),
+    ("Sao chép sang khung kia", "Copy to other panel"),
+    ("Di chuyển sang khung kia", "Move to other panel"),
+    ("Menu chuột phải của Windows", "Windows context menu"),
+    ("Kéo file ra Explorer / Desktop / ứng dụng khác", "Drag files out to Explorer / Desktop / other apps"),
+    ("Sao chép, di chuyển hoặc đính kèm file", "Copy, move or attach the files"),
 ];
 
 #[cfg(test)]

@@ -31,7 +31,7 @@ pub enum Loaded {
     Image { w: u32, h: u32, orig: (u32, u32), rgba: Vec<u8> },
     Text { text: String, truncated: bool, encoding: &'static str },
     Hex(String),
-    Folder { dirs: usize, files: usize, size: u64, items: Vec<String>, more: bool },
+    Folder { dirs: usize, files: usize, size: u64, items: Vec<(String, bool)>, more: bool },
     Error(String),
 }
 
@@ -47,7 +47,7 @@ pub enum Content {
     Image { tex: egui::TextureHandle, orig: (u32, u32) },
     Text { text: String, truncated: bool, encoding: &'static str },
     Hex(String),
-    Folder { dirs: usize, files: usize, size: u64, items: Vec<String>, more: bool },
+    Folder { dirs: usize, files: usize, size: u64, items: Vec<(String, bool)>, more: bool },
     Error(String),
 }
 
@@ -270,12 +270,12 @@ fn load_folder(p: &Path) -> Loaded {
             size += e.metadata().map(|m| m.len()).unwrap_or(0);
         }
         if items.len() < 500 {
-            items.push(if is_dir { format!("📁 {name}") } else { format!("    {name}") });
+            items.push((name, is_dir));
         } else {
             more = true;
         }
     }
-    items.sort_by_key(|s| (!s.starts_with('📁'), s.to_lowercase()));
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::panel::natural_cmp(&a.0, &b.0)));
     Loaded::Folder { dirs, files, size, items, more }
 }
 
@@ -302,9 +302,17 @@ fn hex_dump(b: &[u8]) -> String {
 }
 
 /// Vẽ nội dung xem trước vào ui
+/// Việc người dùng bấm trong khung xem trước thư mục
+pub enum PreviewAction {
+    /// mở thư mục con trong khung đang dùng
+    OpenDir(PathBuf),
+    /// vào thư mục đang xem trước, đặt con trỏ vào file
+    FocusFile(PathBuf),
+}
+
 /// Vẽ nội dung xem trước. Nếu `external` = true thì chỉ giữ chỗ cho trình xem của Windows
-/// và trả về vùng đó.
-pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bool) -> Option<egui::Rect> {
+/// và trả về vùng đó. `action` nhận việc người dùng bấm trong danh sách thư mục.
+pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bool, action: &mut Option<PreviewAction>) -> Option<egui::Rect> {
     let Some(path) = pv.path.clone() else {
         ui.centered_and_justified(|ui| ui.weak(t("Chọn một file để xem trước")));
         return None;
@@ -399,9 +407,40 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
         Content::Folder { dirs, files, size, items, more } => {
             ui.label(tf("{} thư mục, {} file ({})", &[&dirs, &files, &fmt_size(*size)]));
             ui.separator();
+            ui.weak(t("Bấm vào thư mục để mở, bấm vào file để chuyển tới file đó"));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                for it in items {
-                    ui.label(it);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+                for (name, is_dir) in items {
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
+                    let vis = ui.visuals();
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 2.0, vis.selection.bg_fill.gamma_multiply(0.35));
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let cy = r.center().y;
+                    if *is_dir {
+                        // biểu tượng thư mục nhỏ
+                        let body = egui::Rect::from_center_size(egui::pos2(r.min.x + 11.0, cy + 1.0), egui::vec2(14.0, 10.0));
+                        ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(body.min.x, body.min.y - 2.5), egui::vec2(6.0, 3.0)), 1.0, egui::Color32::from_rgb(200, 150, 40));
+                        ui.painter().rect_filled(body, 1.5, egui::Color32::from_rgb(250, 200, 80));
+                    }
+                    ui.painter().with_clip_rect(r).text(
+                        egui::pos2(r.min.x + 26.0, cy),
+                        egui::Align2::LEFT_CENTER,
+                        name,
+                        font.clone(),
+                        if *is_dir { vis.strong_text_color() } else { vis.text_color() },
+                    );
+                    let full = path.join(name);
+                    if *is_dir {
+                        if resp.clicked() {
+                            *action = Some(PreviewAction::OpenDir(full));
+                        }
+                    } else if resp.clicked() {
+                        *action = Some(PreviewAction::FocusFile(full));
+                    }
                 }
                 if *more {
                     ui.weak("…");

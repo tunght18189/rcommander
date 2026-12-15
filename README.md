@@ -44,6 +44,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
   Các trình xem này do phần mềm đã cài trên máy cung cấp: Office cho file Office; Edge, Adobe Reader hoặc Foxit cho PDF.
   Nếu loại file nào Explorer xem được thì RCommander cũng xem được. Có thể tắt trong Cài đặt › Chung.
 - Video và các file có ảnh thu nhỏ (thumbnail) của Windows sẽ hiện ảnh thu nhỏ.
+- **Xem trước thư mục**: hiện danh sách thư mục con và file bên trong. **Bấm vào thư mục con để mở luôn** trong khung đang dùng; bấm vào file để chuyển tới và chọn file đó.
 - Chương trình tự xem: ảnh (png, jpg, gif, bmp, webp, ico, tiff), văn bản (UTF‑8, UTF‑16, ANSI), file nhị phân dạng hex, và nội dung thư mục. F3 mở phần xem trước trong cửa sổ lớn.
 - **Icon file lấy theo ứng dụng mặc định của Windows** (file .exe hiện icon riêng của nó).
 

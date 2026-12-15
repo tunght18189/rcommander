@@ -167,6 +167,7 @@ pub struct App {
     theme_preview: crate::themeui::PreviewState,
     /// tiêu đề cửa sổ hiện tại (hiện trên taskbar)
     win_title: String,
+    preview_action: Option<preview::PreviewAction>,
 }
 
 fn c32(c: Rgb) -> Color32 {
@@ -251,6 +252,7 @@ impl App {
             img_icons: HashMap::new(),
             theme_preview: Default::default(),
             win_title: String::new(),
+            preview_action: None,
             cfg,
         }
     }
@@ -2895,7 +2897,7 @@ impl App {
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.set_min_size(Vec2::new(300.0, 200.0));
-                self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external);
+                self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action);
             });
         if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.viewer_open = false;
@@ -3158,7 +3160,7 @@ impl eframe::App for App {
                 .size_range(200.0..=(total_w - 300.0).max(250.0))
                 .show(ui, |ui| {
                     if !self.viewer_open {
-                        self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external);
+                        self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action);
                     } else {
                         ui.weak(tr("Đang xem trong cửa sổ lớn (F3)"));
                     }
@@ -3248,6 +3250,19 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
 
+        // bấm trong danh sách thư mục ở khung xem trước
+        if let Some(pa) = self.preview_action.take() {
+            let p = self.active;
+            match pa {
+                preview::PreviewAction::OpenDir(d) => acts.push(Action::Navigate { p, path: d }),
+                preview::PreviewAction::FocusFile(f) => {
+                    if let Some(dir) = fsutil::parent_dir(&f) {
+                        let name = fsutil::file_name(&f);
+                        self.navigate(p, dir, Some(name), &ctx);
+                    }
+                }
+            }
+        }
         for a in acts {
             self.apply(a, &ctx);
         }

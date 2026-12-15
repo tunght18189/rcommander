@@ -416,6 +416,7 @@ const EN: &[(&str, &str)] = &[
     ("Thuộc tính thư mục", "Folder properties"),
     ("Chuột phải vào chỗ trống / dòng ..", "Right-click empty space / the .. row"),
     ("Menu thư mục: Dán, New ▸, Mở CMD…", "Folder menu: Paste, New ▸, Open CMD…"),
+    ("Bấm vào thư mục để mở, bấm vào file để chuyển tới file đó", "Click a folder to open it, click a file to go to it"),
 ];
 
 #[cfg(test)]

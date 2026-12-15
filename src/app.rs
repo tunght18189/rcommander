@@ -79,7 +79,9 @@ struct DragState {
 }
 
 enum Dialog {
-    CopyMove { kind: JobKind, sources: Vec<PathBuf>, dest: String, overwrite: Overwrite },
+    CopyMove { kind: JobKind, sources: Vec<PathBuf>, dest: String, overwrite: Overwrite, from_drop: bool },
+    /// Kéo thả mà ở đích đã có file trùng tên
+    Conflict { kind: JobKind, sources: Vec<PathBuf>, dest: PathBuf, names: Vec<String> },
     Mkdir { name: String },
     Rename { path: PathBuf, name: String },
     Delete { sources: Vec<PathBuf>, permanent: bool },
@@ -669,7 +671,7 @@ impl App {
                 if path_key(Path::new(&dest)) == path_key(&self.tab().path) && sources.len() == 1 {
                     dest = sources[0].display().to_string();
                 }
-                self.open_dialog(Dialog::CopyMove { kind, sources, dest, overwrite: Overwrite::Skip });
+                self.open_dialog(Dialog::CopyMove { kind, sources, dest, overwrite: Overwrite::Skip, from_drop: false });
             }
             Action::Mkdir => {
                 let name = match self.tab().current() {
@@ -842,7 +844,7 @@ impl App {
                     }
                     QuickKind::Folder => {
                         let kind = if ctx.input(|i| i.modifiers.shift) { JobKind::Move } else { JobKind::Copy };
-                        self.open_dialog(Dialog::CopyMove { kind, sources: files, dest: q.path.clone(), overwrite: Overwrite::Skip });
+                        self.apply(Action::DropCopy { files, dest: PathBuf::from(&q.path), kind }, ctx);
                     }
                 }
             }
@@ -862,8 +864,42 @@ impl App {
                     }
                     return;
                 }
-                if !files.is_empty() {
-                    self.open_dialog(Dialog::CopyMove { kind, sources: files, dest: dest.display().to_string(), overwrite: Overwrite::Skip });
+                if files.is_empty() {
+                    return;
+                }
+                if self.cfg.confirm_drop {
+                    self.open_dialog(Dialog::CopyMove {
+                        kind,
+                        sources: files,
+                        dest: dest.display().to_string(),
+                        overwrite: Overwrite::Skip,
+                        from_drop: true,
+                    });
+                    return;
+                }
+                // không hỏi: chỉ hỏi khi có file trùng tên ở đích
+                let dup = |f: &PathBuf| f.file_name().filter(|n| dest.join(n).exists()).map(|n| n.to_string_lossy().into_owned());
+                if let Some(Dialog::Conflict { sources, dest: d, names, .. }) = &mut self.dialog
+                    && path_key(d) == path_key(&dest)
+                {
+                    for f in files {
+                        if !sources.contains(&f) {
+                            if let Some(n) = dup(&f) {
+                                names.push(n);
+                            }
+                            sources.push(f);
+                        }
+                    }
+                    return;
+                }
+                let names: Vec<String> = files.iter().filter_map(dup).collect();
+                if names.is_empty() {
+                    let n = files.len();
+                    self.jobs.push(fsutil::spawn_job(kind, files, dest.clone(), Overwrite::Skip, ctx.clone()));
+                    let msg = if kind == JobKind::Move { "Đang di chuyển {} mục vào {}" } else { "Đang sao chép {} mục vào {}" };
+                    self.set_status(tf(msg, &[&n, &fsutil::file_name(&dest)]));
+                } else {
+                    self.open_dialog(Dialog::Conflict { kind, sources: files, dest, names });
                 }
             }
             Action::NativeMenu { p, keyboard } => {
@@ -1816,7 +1852,43 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
             ui.set_min_width(460.0);
             match &mut d {
-                Dialog::CopyMove { kind, sources, dest, overwrite } => {
+                Dialog::Conflict { kind, sources, dest, names } => {
+                    ui.heading(tr("File đã tồn tại"));
+                    ui.label(tf("{} mục đã có trong \"{}\":", &[&names.len(), &fsutil::file_name(dest)]));
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        for n in names.iter() {
+                            ui.label(format!("• {n}"));
+                        }
+                    });
+                    if sources.len() > names.len() {
+                        ui.weak(tf("{} mục còn lại không trùng sẽ được chép bình thường.", &[&(sources.len() - names.len())]));
+                    }
+                    ui.add_space(6.0);
+                    let mut choice = None;
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Ghi đè")).clicked() {
+                            choice = Some(Overwrite::Overwrite);
+                        }
+                        let skip = ui.button(RichText::new(tr("Bỏ qua file trùng")).strong());
+                        if focus {
+                            skip.request_focus();
+                        }
+                        if skip.clicked() || enter {
+                            choice = Some(Overwrite::Skip);
+                        }
+                        if ui.button(tr("Tự đổi tên")).clicked() {
+                            choice = Some(Overwrite::RenameNew);
+                        }
+                        if ui.button(tr("Hủy")).clicked() {
+                            close = true;
+                        }
+                    });
+                    if let Some(ow) = choice {
+                        self.jobs.push(fsutil::spawn_job(*kind, sources.clone(), dest.clone(), ow, ctx.clone()));
+                        close = true;
+                    }
+                }
+                Dialog::CopyMove { kind, sources, dest, overwrite, from_drop } => {
                     let verb = if *kind == JobKind::Copy { tr("Sao chép") } else { tr("Di chuyển") };
                     ui.heading(verb);
                     if sources.len() == 1 {
@@ -1834,6 +1906,13 @@ impl App {
                         ui.radio_value(overwrite, Overwrite::Overwrite, tr("Ghi đè"));
                         ui.radio_value(overwrite, Overwrite::RenameNew, tr("Tự đổi tên"));
                     });
+                    if *from_drop {
+                        let mut no_ask = !self.cfg.confirm_drop;
+                        if ui.checkbox(&mut no_ask, tr("Không hỏi lại khi kéo thả (chỉ hỏi khi có file trùng)")).changed() {
+                            self.cfg.confirm_drop = !no_ask;
+                            self.dirty = true;
+                        }
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button(RichText::new(format!("  {verb}  ")).strong()).clicked() || (enter && r.lost_focus()) {
@@ -1850,7 +1929,7 @@ impl App {
                 }
                 Dialog::Mkdir { name } => {
                     ui.heading(tr("Tạo thư mục mới"));
-                    ui.label(format!("Trong: {}", self.tab().path.display()));
+                    ui.label(tf("Trong: {}", &[&self.tab().path.display()]));
                     let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                     if focus {
                         r.request_focus();
@@ -2021,6 +2100,9 @@ impl App {
                     SettingsTab::General => {
                         changed |= ui.checkbox(&mut self.cfg.show_hidden, tr("Hiện file ẩn / hệ thống")).changed();
                         changed |= ui.checkbox(&mut self.cfg.confirm_delete, tr("Hỏi lại trước khi xóa")).changed();
+                        changed |= ui
+                            .checkbox(&mut self.cfg.confirm_drop, tr("Hỏi xác nhận khi kéo thả file (tắt: chỉ hỏi khi có file trùng)"))
+                            .changed();
                         changed |= ui.checkbox(&mut self.cfg.show_preview, tr("Khung xem trước  (Ctrl+Q)")).changed();
                         changed |= ui
                             .checkbox(&mut self.cfg.shell_preview, tr("Dùng trình xem trước của Windows cho PDF, Word, Excel… (giống Explorer)"))

@@ -309,6 +309,15 @@ const EN: &[(&str, &str)] = &[
     ("Menu chuột phải của Windows", "Windows context menu"),
     ("Kéo file ra Explorer / Desktop / ứng dụng khác", "Drag files out to Explorer / Desktop / other apps"),
     ("Sao chép, di chuyển hoặc đính kèm file", "Copy, move or attach the files"),
+    ("Đang di chuyển {} mục vào {}", "Moving {} item(s) to {}"),
+    ("Đang sao chép {} mục vào {}", "Copying {} item(s) to {}"),
+    ("File đã tồn tại", "Files already exist"),
+    ("{} mục đã có trong \"{}\":", "{} item(s) already exist in \"{}\":"),
+    ("{} mục còn lại không trùng sẽ được chép bình thường.", "The other {} item(s) will be copied normally."),
+    ("Bỏ qua file trùng", "Skip existing"),
+    ("Không hỏi lại khi kéo thả (chỉ hỏi khi có file trùng)", "Don't ask again for drag & drop (only ask when files already exist)"),
+    ("Trong: {}", "In: {}"),
+    ("Hỏi xác nhận khi kéo thả file (tắt: chỉ hỏi khi có file trùng)", "Confirm drag & drop copy/move (off: only ask when files already exist)"),
 ];
 
 #[cfg(test)]

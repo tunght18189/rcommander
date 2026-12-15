@@ -91,6 +91,8 @@ pub struct Config {
     pub show_icons: bool,
     /// Chuột phải hiện menu của Windows (có thêm các mục của RCommander)
     pub native_menu: bool,
+    /// Hỏi xác nhận trước khi sao chép/di chuyển bằng kéo thả (mặc định: không hỏi, chỉ hỏi khi trùng file)
+    pub confirm_drop: bool,
 }
 
 impl Default for Config {
@@ -199,6 +201,7 @@ impl Default for Config {
             shell_preview: true,
             show_icons: true,
             native_menu: true,
+            confirm_drop: false,
         }
     }
 }

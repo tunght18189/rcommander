@@ -103,11 +103,34 @@ mod imp {
         failed: Option<PathBuf>,
         pending: Option<(PathBuf, Instant)>,
         hidden: bool,
+        /// Cửa sổ con làm "khung chứa" cho trình xem (giống Explorer).
+        /// Trình xem luôn được đặt ở (0,0) của khung chứa này.
+        container: Option<HWND>,
+    }
+
+    /// Kích thước của rect, đặt tại gốc (0,0)
+    fn local(r: &RECT) -> RECT {
+        RECT { left: 0, top: 0, right: (r.right - r.left).max(1), bottom: (r.bottom - r.top).max(1) }
+    }
+
+    unsafe extern "system" fn container_wndproc(hwnd: HWND, msg: u32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+        const WM_ERASEBKGND: u32 = 0x0014;
+        if msg == WM_ERASEBKGND {
+            // tô nền trắng để không thấy rác khi trình xem đang tải
+            unsafe {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let hdc = HDC(wp.0 as *mut _);
+                let _ = FillRect(hdc, &rc, HBRUSH(GetStockObject(WHITE_BRUSH).0));
+            }
+            return windows::Win32::Foundation::LRESULT(1);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
     }
 
     impl PreviewHost {
         pub fn new() -> Self {
-            Self { cache: HashMap::new(), active: None, failed: None, pending: None, hidden: false }
+            Self { cache: HashMap::new(), active: None, failed: None, pending: None, hidden: false, container: None }
         }
 
         pub fn has_handler(&mut self, ext: &str) -> bool {
@@ -130,6 +153,45 @@ mod imp {
                 unsafe {
                     let _ = a.handler.Unload();
                 }
+            }
+            if let Some(c) = self.container {
+                unsafe {
+                    let _ = ShowWindow(c, SW_HIDE);
+                }
+            }
+        }
+
+        /// Tạo (một lần) cửa sổ con làm khung chứa, rồi đặt nó đúng vị trí của khung xem trước
+        fn container_at(&mut self, main: HWND, r: &RECT) -> Option<HWND> {
+            unsafe {
+                if self.container.is_some_and(|c| !IsWindow(Some(c)).as_bool()) {
+                    self.container = None;
+                }
+                if self.container.is_none() {
+                    let class = w!("RCommanderPreviewContainer");
+                    let wc = WNDCLASSW { lpfnWndProc: Some(container_wndproc), lpszClassName: class, ..Default::default() };
+                    RegisterClassW(&wc);
+                    let h = CreateWindowExW(
+                        Default::default(),
+                        class,
+                        w!(""),
+                        WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                        r.left,
+                        r.top,
+                        (r.right - r.left).max(1),
+                        (r.bottom - r.top).max(1),
+                        Some(main),
+                        None,
+                        None,
+                        None,
+                    )
+                    .ok()?;
+                    self.container = Some(h);
+                }
+                let c = self.container?;
+                let _ = MoveWindow(c, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
+                let _ = ShowWindow(c, SW_SHOWNA);
+                Some(c)
             }
         }
 
@@ -175,6 +237,7 @@ mod imp {
                     }
                     Err(_) => {
                         self.failed = Some(want.to_path_buf());
+                        self.close();
                     }
                 }
                 return false;
@@ -191,13 +254,21 @@ mod imp {
                     }
                     again = true;
                 }
-                let target = rect.unwrap_or(RECT { left: -32000, top: -32000, right: -31990, bottom: -31990 });
                 let hide = rect.is_none();
-                if target != a.rect || hide != self.hidden {
-                    unsafe {
-                        let _ = a.handler.SetRect(&target);
+                let moved = rect.is_some_and(|r| r != a.rect);
+                if moved || hide != self.hidden {
+                    if let Some(c) = self.container {
+                        unsafe {
+                            if let Some(r) = rect {
+                                let _ = MoveWindow(c, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
+                                let _ = ShowWindow(c, SW_SHOWNA);
+                                let _ = a.handler.SetRect(&local(&r));
+                                a.rect = r;
+                            } else {
+                                let _ = ShowWindow(c, SW_HIDE);
+                            }
+                        }
                     }
-                    a.rect = target;
                     self.hidden = hide;
                 }
             }
@@ -238,9 +309,13 @@ mod imp {
             if !ok {
                 return Err(windows::Win32::Foundation::E_NOINTERFACE.into());
             }
+            let container = self.container_at(hwnd, &rect).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+            let lr = local(&rect);
             unsafe {
-                handler.SetWindow(hwnd, &rect)?;
+                handler.SetWindow(container, &lr)?;
                 handler.DoPreview()?;
+                // một số trình xem chỉ nhận kích thước sau khi DoPreview
+                let _ = handler.SetRect(&lr);
             }
             Ok(Active { handler, path: path.to_path_buf(), rect, opened: Instant::now() })
         }

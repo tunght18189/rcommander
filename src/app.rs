@@ -2092,7 +2092,7 @@ impl App {
                     ..egui::style::ScrollStyle::solid()
                 }
             } else {
-                egui::style::ScrollStyle { bar_width: w.max(6.0), ..egui::style::ScrollStyle::floating() }
+                egui::style::ScrollStyle { bar_width: w.max(6.0), bar_outer_margin: 3.0, ..egui::style::ScrollStyle::floating() }
             }
         };
         // chừa chỗ cho thanh cuộn kiểu "luôn hiện" để nó không bị đẩy ra ngoài khung
@@ -2444,9 +2444,22 @@ impl App {
             tab.rebuild_view(None);
         }
 
+        // Đánh dấu khung đang dùng (ngoài thanh đường dẫn tô màu)
         if is_active {
-            let r = rect.shrink(0.5);
-            ui.painter().with_clip_rect(rect.expand(1.0)).rect_stroke(r, 2.0, Stroke::new(1.5, c32(th.panel_border)), egui::StrokeKind::Inside);
+            let col = c32(th.panel_border);
+            let pt = ui.painter().with_clip_rect(rect.expand(1.0));
+            match self.cfg.active_mark {
+                0 => {
+                    pt.rect_stroke(rect.shrink(0.5), 2.0, Stroke::new(1.5, col), egui::StrokeKind::Inside);
+                }
+                1 => {
+                    pt.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + 3.0)), 0.0, col);
+                }
+                2 => {
+                    pt.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.min.x + 3.0, rect.max.y)), 0.0, col);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -2785,6 +2798,16 @@ impl App {
                                 apply_style(ctx, &self.cfg);
                                 changed = true;
                             }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Đánh dấu khung đang dùng:"));
+                            let names = [tr("Viền quanh khung"), tr("Vạch màu phía trên"), tr("Vạch màu bên trái"), tr("Chỉ tô thanh đường dẫn")];
+                            egui::ComboBox::from_id_salt("active_mark").selected_text(names[self.cfg.active_mark.min(3) as usize]).show_ui(ui, |ui| {
+                                for (i, n) in names.iter().enumerate() {
+                                    changed |= ui.selectable_value(&mut self.cfg.active_mark, i as u8, *n).changed();
+                                }
+                            });
+                            ui.weak(tr("(màu: Màu sắc → Viền khung đang dùng)"));
                         });
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut self.cfg.solid_scrollbar, tr("Thanh cuộn danh sách file luôn hiện (tắt: chỉ hiện khi rê chuột)")).changed();

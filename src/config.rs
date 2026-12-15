@@ -473,6 +473,8 @@ pub struct Config {
     pub scrollbar_width: f32,
     /// Màu tay cầm thanh cuộn danh sách file (None: tự theo màu chữ/nền)
     pub scrollbar_color: Option<Rgb>,
+    /// Cách đánh dấu khung đang dùng: 0 viền quanh khung, 1 vạch màu phía trên, 2 vạch màu bên trái, 3 chỉ tô thanh đường dẫn
+    pub active_mark: u8,
 }
 
 impl Default for Config {
@@ -600,6 +602,7 @@ impl Default for Config {
             solid_scrollbar: true,
             scrollbar_width: 8.0,
             scrollbar_color: None,
+            active_mark: 1,
         }
     }
 }

@@ -1325,8 +1325,10 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+        let normal_style = ui.style().clone();
+        flat_style(ui);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
             if ui.button("⬆").on_hover_text(tr("Lên thư mục cha (Backspace)")).clicked() {
                 acts.push(Action::Up(self.active));
             }
@@ -1463,11 +1465,16 @@ impl App {
             });
             ui.separator();
             // ô tìm kiếm: phải bấm vào ô (hoặc Alt+F7 / Ctrl+Shift+F) rồi gõ, Enter để tìm
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.search_text)
-                    .desired_width(230.0)
-                    .hint_text(tr("🔍 Tìm file (cả thư mục con)…")),
-            );
+            let r = ui
+                .scope(|ui| {
+                    *ui.style_mut() = (*normal_style).clone();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.search_text)
+                            .desired_width(230.0)
+                            .hint_text(tr("🔍 Tìm file (cả thư mục con)…")),
+                    )
+                })
+                .inner;
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
             }
@@ -1535,7 +1542,7 @@ impl App {
                 self.status = None;
             }
         }
-        ui.columns(7, |cols| {
+        {
             let items: [(&str, fn() -> Action); 7] = [
                 (tr("F2 Đổi tên"), || Action::Rename),
                 (tr("F3 Xem"), || Action::View),
@@ -1545,12 +1552,39 @@ impl App {
                 (tr("F7 Thư mục mới"), || Action::Mkdir),
                 (tr("F8 Xóa"), || Action::Delete(false)),
             ];
-            for (c, (label, f)) in cols.iter_mut().zip(items) {
-                if c.add_sized([c.available_width(), 22.0], egui::Button::new(label)).clicked() {
+            // thanh phím F kiểu phẳng (giống Double Commander): ô chia đều, vạch ngăn mỏng
+            let h = 24.0;
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+            let w = bar.width() / items.len() as f32;
+            let vis = ui.visuals().clone();
+            let line = vis.widgets.noninteractive.bg_stroke.color;
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            ui.painter().hline(bar.x_range(), bar.min.y, Stroke::new(1.0, line));
+            for (i, (label, f)) in items.into_iter().enumerate() {
+                let r = Rect::from_min_size(Pos2::new(bar.min.x + i as f32 * w, bar.min.y), Vec2::new(w, h));
+                let resp = ui.interact(r, ui.make_persistent_id(("fkey", i)), Sense::click());
+                if resp.is_pointer_button_down_on() {
+                    ui.painter().rect_filled(r.shrink(1.0), 0.0, vis.selection.bg_fill.gamma_multiply(0.6));
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(r.shrink(1.0), 0.0, vis.selection.bg_fill.gamma_multiply(0.3));
+                    ui.painter().rect_stroke(r.shrink(1.0), 0.0, Stroke::new(1.0, vis.selection.bg_fill), egui::StrokeKind::Inside);
+                }
+                // "F5" đậm + tên lệnh
+                let (key, rest) = label.split_once(' ').unwrap_or((label, ""));
+                let mut job = egui::text::LayoutJob::default();
+                job.append(key, 0.0, egui::TextFormat { font_id: font.clone(), color: vis.strong_text_color(), ..Default::default() });
+                job.append(&format!(" {rest}"), 0.0, egui::TextFormat { font_id: font.clone(), color: vis.text_color(), ..Default::default() });
+                let galley = ui.fonts_mut(|fo| fo.layout_job(job));
+                let pos = r.center() - galley.size() / 2.0;
+                ui.painter().with_clip_rect(r).galley(pos, galley, vis.text_color());
+                if i > 0 {
+                    ui.painter().vline(r.min.x, r.y_range().shrink(4.0), Stroke::new(1.0, line));
+                }
+                if resp.clicked() {
                     acts.push(f());
                 }
             }
-        });
+        }
     }
 
     fn tree_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
@@ -3629,4 +3663,38 @@ fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response {
     let tip = text.clone();
     let r = ui.add_sized([width, ui.spacing().interact_size.y], egui::TextEdit::singleline(text));
     if tip.chars().count() > 12 { r.on_hover_text(tip) } else { r }
+}
+
+/// Kiểu nút phẳng (giống thanh công cụ Double Commander): không nền, không viền khi bình thường;
+/// rê chuột thì hiện nền nhạt + viền mảnh; bấm thì đậm hơn.
+fn flat_style(ui: &mut egui::Ui) {
+    let sel = ui.visuals().selection.bg_fill;
+    let text = ui.visuals().text_color();
+    let st = ui.style_mut();
+    st.spacing.button_padding = Vec2::new(6.0, 3.0);
+    let w = &mut st.visuals.widgets;
+    for v in [&mut w.inactive, &mut w.noninteractive] {
+        v.weak_bg_fill = Color32::TRANSPARENT;
+        v.bg_fill = Color32::TRANSPARENT;
+        v.bg_stroke = Stroke::NONE;
+        v.corner_radius = egui::CornerRadius::same(2);
+        v.expansion = 0.0;
+    }
+    w.hovered.weak_bg_fill = sel.gamma_multiply(0.3);
+    w.hovered.bg_fill = sel.gamma_multiply(0.3);
+    w.hovered.bg_stroke = Stroke::new(1.0, sel);
+    w.hovered.corner_radius = egui::CornerRadius::same(2);
+    w.hovered.expansion = 0.0;
+    w.hovered.fg_stroke.color = text;
+    for v in [&mut w.active, &mut w.open] {
+        v.weak_bg_fill = sel.gamma_multiply(0.6);
+        v.bg_fill = sel.gamma_multiply(0.6);
+        v.bg_stroke = Stroke::new(1.0, sel);
+        v.corner_radius = egui::CornerRadius::same(2);
+        v.expansion = 0.0;
+        v.fg_stroke.color = text;
+    }
+    // nút bật/tắt đang bật (Cây, Xem trước): nền nhạt + viền, chữ thường
+    st.visuals.selection.bg_fill = sel.gamma_multiply(0.45);
+    st.visuals.selection.stroke.color = text;
 }

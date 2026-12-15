@@ -309,12 +309,31 @@ impl App {
     // Bàn phím
 
     fn handle_keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        if self.dialog.is_some() || ctx.text_edit_focused() || ctx.any_popup_open() {
+        if ctx.text_edit_focused() {
+            text_edit_clipboard(ctx);
+            return;
+        }
+        if self.dialog.is_some() || ctx.any_popup_open() {
             return;
         }
         let mut events = Vec::new();
         ctx.input_mut(|i| {
+            let shift_down = i.modifiers.shift;
+
             i.events.retain(|e| match e {
+                // egui đổi Ctrl+C / Ctrl+X / Ctrl+V thành sự kiện riêng: bắt lại để chép/cắt/dán file
+                egui::Event::Copy => {
+                    events.push((Key::C, if shift_down { Modifiers::CTRL | Modifiers::SHIFT } else { Modifiers::CTRL }));
+                    false
+                }
+                egui::Event::Cut => {
+                    events.push((Key::X, Modifiers::CTRL));
+                    false
+                }
+                egui::Event::Paste(_) => {
+                    events.push((Key::V, Modifiers::CTRL));
+                    false
+                }
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     if is_our_key(*key, *modifiers) {
                         events.push((*key, *modifiers));
@@ -725,7 +744,15 @@ impl App {
                 {
                     let dest = self.tab().path.clone();
                     let kind = if cut { JobKind::Move } else { JobKind::Copy };
-                    self.jobs.push(fsutil::spawn_job(kind, files, dest, Overwrite::RenameNew, ctx.clone()));
+                    // dán vào chính thư mục chứa file: tạo bản sao có tên mới (giống Explorer)
+                    let (same, other): (Vec<PathBuf>, Vec<PathBuf>) =
+                        files.into_iter().partition(|f| f.parent().is_some_and(|pp| path_key(pp) == path_key(&dest)));
+                    if !same.is_empty() && kind == JobKind::Copy {
+                        self.jobs.push(fsutil::spawn_job(kind, same, dest.clone(), Overwrite::RenameNew, ctx.clone()));
+                    }
+                    if !other.is_empty() {
+                        self.apply(Action::DropCopy { files: other, dest, kind }, ctx);
+                    }
                 }
             }
             Action::Copy | Action::Move => {
@@ -734,11 +761,19 @@ impl App {
                     return;
                 }
                 let kind = if matches!(a, Action::Copy) { JobKind::Copy } else { JobKind::Move };
-                let mut dest = self.panels[self.other()].tab().path.display().to_string();
-                if path_key(Path::new(&dest)) == path_key(&self.tab().path) && sources.len() == 1 {
+                let other_path = self.panels[self.other()].tab().path.clone();
+                let same_dir = path_key(&other_path) == path_key(&self.tab().path);
+                // không hỏi: chép ngay sang khung kia, chỉ hỏi khi có file trùng
+                if !self.cfg.confirm_drop && !same_dir {
+                    self.apply(Action::DropCopy { files: sources, dest: other_path, kind }, ctx);
+                    return;
+                }
+                let mut dest = other_path.display().to_string();
+                if same_dir && sources.len() == 1 {
+                    // 2 khung cùng thư mục: gợi ý tên mới (sao chép thành / đổi tên)
                     dest = sources[0].display().to_string();
                 }
-                self.open_dialog(Dialog::CopyMove { kind, sources, dest, overwrite: Overwrite::Skip, from_drop: false });
+                self.open_dialog(Dialog::CopyMove { kind, sources, dest, overwrite: Overwrite::Skip, from_drop: !same_dir });
             }
             Action::Mkdir => {
                 let name = match self.tab().current() {
@@ -2303,7 +2338,7 @@ impl App {
                     });
                     if *from_drop {
                         let mut no_ask = !self.cfg.confirm_drop;
-                        if ui.checkbox(&mut no_ask, tr("Không hỏi lại khi kéo thả (chỉ hỏi khi có file trùng)")).changed() {
+                        if ui.checkbox(&mut no_ask, tr("Không hỏi lại khi sao chép / di chuyển (chỉ hỏi khi có file trùng)")).changed() {
                             self.cfg.confirm_drop = !no_ask;
                             self.dirty = true;
                         }
@@ -2497,7 +2532,7 @@ impl App {
                         changed |= ui.checkbox(&mut self.cfg.show_hidden, tr("Hiện file ẩn / hệ thống")).changed();
                         changed |= ui.checkbox(&mut self.cfg.confirm_delete, tr("Hỏi lại trước khi xóa")).changed();
                         changed |= ui
-                            .checkbox(&mut self.cfg.confirm_drop, tr("Hỏi xác nhận khi kéo thả file (tắt: chỉ hỏi khi có file trùng)"))
+                            .checkbox(&mut self.cfg.confirm_drop, tr("Hỏi xác nhận khi sao chép / di chuyển: F5, F6, dán, kéo thả (tắt: chỉ hỏi khi có file trùng)"))
                             .changed();
                         changed |= ui.checkbox(&mut self.cfg.show_preview, tr("Khung xem trước  (Ctrl+Q)")).changed();
                         changed |= ui
@@ -3594,4 +3629,37 @@ fn custom_icon(cache: &mut HashMap<String, Option<egui::TextureHandle>>, icons: 
         Some(ctx.load_texture(format!("qicon:{spec}"), ci, egui::TextureOptions::LINEAR))
     });
     tex.as_ref().map(|t| t.id())
+}
+
+/// Ô nhập chữ đang được chọn: tự đổi Ctrl+C / Ctrl+X / Ctrl+V (và Ctrl+Insert, Shift+Insert)
+/// thành sự kiện chép/cắt/dán của egui, vì chương trình đã tắt việc egui tự làm điều này.
+fn text_edit_clipboard(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        let mut extra = Vec::new();
+        i.events.retain(|e| {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
+                let cmd = modifiers.command_only() || (modifiers.ctrl && !modifiers.alt && !modifiers.shift);
+                let ev = match key {
+                    Key::C if cmd => Some(egui::Event::Copy),
+                    Key::X if cmd => Some(egui::Event::Cut),
+                    Key::Insert if modifiers.ctrl => Some(egui::Event::Copy),
+                    Key::V if cmd => clipboard_text().map(egui::Event::Paste),
+                    Key::Insert if modifiers.shift => clipboard_text().map(egui::Event::Paste),
+                    _ => None,
+                };
+                if let Some(ev) = ev {
+                    extra.push(ev);
+                    return false;
+                }
+            }
+            true
+        });
+        i.events.extend(extra);
+    });
+}
+
+fn clipboard_text() -> Option<String> {
+    let t = arboard::Clipboard::new().ok()?.get_text().ok()?;
+    let t = t.replace("\r\n", "\n");
+    (!t.is_empty()).then_some(t)
 }

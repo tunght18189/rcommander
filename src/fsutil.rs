@@ -385,7 +385,8 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
             // Thử đổi tên trực tiếp khi di chuyển (cùng ổ đĩa) – rất nhanh
             let mut remaining = Vec::new();
             for (s, t) in targets {
-                if path_key(&s) == path_key(&t) {
+                // chép vào chính thư mục chứa nó: chỉ được khi chọn "Tự đổi tên" (tạo bản sao)
+                if path_key(&s) == path_key(&t) && !(ow == Overwrite::RenameNew && job.kind == JobKind::Copy) {
                     err(job, tf("Nguồn và đích trùng nhau: {}", &[&s.display()]));
                     continue;
                 }

@@ -3160,11 +3160,11 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
 
-        // tiêu đề cửa sổ / taskbar = tên tab đang mở (giống Explorer)
+        // tiêu đề cửa sổ / taskbar = chỉ tên thư mục (tab) đang mở, giống Explorer
         let title = {
             let label = self.tab().label();
             let label = if label.trim().is_empty() { self.tab().path.display().to_string() } else { label };
-            if config::is_portable() { format!("{label} - RCommander (Portable)") } else { format!("{label} - RCommander") }
+            label
         };
         if title != self.win_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

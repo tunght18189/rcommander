@@ -97,6 +97,8 @@ enum Dialog {
     Mkdir { name: String },
     Rename { path: PathBuf, name: String },
     Delete { sources: Vec<PathBuf>, permanent: bool },
+    /// Không đưa vào Thùng rác được → hỏi xóa vĩnh viễn
+    NotRecycled { items: Vec<(PathBuf, String)> },
     TabRename { p: usize, t: usize, name: String },
     Message(String),
     Keys,
@@ -1565,6 +1567,9 @@ impl App {
                 if !st.errors.is_empty() {
                     self.job_errors = Some(st.errors.clone());
                 }
+                if !st.not_recycled.is_empty() {
+                    self.dialog = Some(Dialog::NotRecycled { items: st.not_recycled.clone() });
+                }
                 if matches!(j.kind, JobKind::Copy | JobKind::Move) && !st.created.is_empty() {
                     acts.push(Action::SelectCreated(st.created.clone()));
                 }
@@ -2587,6 +2592,30 @@ impl App {
                             close = true;
                         }
                         if ui.button(tr("Hủy")).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::NotRecycled { items } => {
+                    ui.heading(tr("Không thể đưa vào Thùng rác"));
+                    ui.label(tf("{} mục không đưa vào Thùng rác được: quá lớn so với dung lượng Thùng rác của ổ đĩa, hoặc ổ đĩa không có Thùng rác (USB, ổ mạng…).", &[&items.len()]));
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for (p, why) in items.iter() {
+                            ui.label(p.display().to_string()).on_hover_text(why.as_str());
+                        }
+                    });
+                    ui.label(RichText::new(tr("Bạn có muốn xóa vĩnh viễn các mục này không? Không thể khôi phục lại.")).strong());
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new(tr("Xóa vĩnh viễn")).color(Color32::from_rgb(200, 60, 60))).clicked() {
+                            let src: Vec<PathBuf> = items.iter().map(|(p, _)| p.clone()).collect();
+                            self.jobs.push(fsutil::spawn_job(JobKind::DeleteForever, src, PathBuf::new(), Overwrite::Skip, ctx.clone()));
+                            close = true;
+                        }
+                        let b = ui.button(tr("Không xóa"));
+                        if focus {
+                            b.request_focus();
+                        }
+                        if b.clicked() {
                             close = true;
                         }
                     });

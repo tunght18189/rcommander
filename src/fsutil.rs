@@ -374,6 +374,9 @@ pub struct JobState {
     pub errors: Vec<String>,
     /// Các file/thư mục được tạo ở cấp trên cùng của đích (để chọn chúng sau khi chép xong)
     pub created: Vec<PathBuf>,
+    /// Các mục không đưa vào Thùng rác được (quá lớn so với Thùng rác của ổ, ổ không có Thùng rác…)
+    /// kèm lý do – sẽ hỏi người dùng có xóa vĩnh viễn không, giống Explorer
+    pub not_recycled: Vec<(PathBuf, String)>,
 }
 
 pub struct Job {
@@ -438,7 +441,11 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                 }
                 job.state.lock().unwrap().current = s.display().to_string();
                 if let Err(e) = trash::delete(s) {
-                    err(job, format!("{}: {e}", s.display()));
+                    if fs::symlink_metadata(s).is_ok() {
+                        job.state.lock().unwrap().not_recycled.push((s.clone(), e.to_string()));
+                    } else {
+                        err(job, format!("{}: {e}", s.display()));
+                    }
                 }
                 job.state.lock().unwrap().done_files += 1;
                 ctx.request_repaint();

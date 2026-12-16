@@ -44,7 +44,7 @@ mod imp {
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::*;
-    use windows::core::{BOOL, HSTRING, w};
+    use windows::core::{BOOL, HSTRING, Interface, w};
 
     thread_local! {
         /// trình phát hiện tại – để cửa sổ con vẽ lại video khi WM_PAINT
@@ -91,11 +91,31 @@ mod imp {
         }
     }
 
-    fn mf_startup() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| unsafe {
-            let _ = MFStartup(0x0002_0070, 0);
+    type MfStartupFn = unsafe extern "system" fn(u32, u32) -> windows::core::HRESULT;
+    type CreatePlayerFn = unsafe extern "system" fn(
+        windows::core::PCWSTR,
+        BOOL,
+        MFP_CREATION_OPTIONS,
+        *mut core::ffi::c_void,
+        HWND,
+        *mut *mut core::ffi::c_void,
+    ) -> windows::core::HRESULT;
+
+    /// Nạp Media Foundation khi cần (Windows bản N không có sẵn – khi đó chỉ không phát được video,
+    /// chương trình vẫn chạy bình thường)
+    fn mf() -> Option<CreatePlayerFn> {
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows::core::s;
+        static F: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        let f = F.get_or_init(|| unsafe {
+            let plat = LoadLibraryW(w!("mfplat.dll")).ok()?;
+            let play = LoadLibraryW(w!("mfplay.dll")).ok()?;
+            let start: MfStartupFn = std::mem::transmute(GetProcAddress(plat, s!("MFStartup"))?);
+            let _ = start(0x0002_0070, 0);
+            let create = GetProcAddress(play, s!("MFPCreateMediaPlayer"))?;
+            Some(create as usize)
         });
+        f.map(|p| unsafe { std::mem::transmute::<usize, CreatePlayerFn>(p) })
     }
 
     pub struct VideoPlayer {
@@ -115,7 +135,7 @@ mod imp {
         }
 
         pub fn supported() -> bool {
-            true
+            mf().is_some()
         }
 
         pub fn failed_for(&self, p: &Path) -> bool {
@@ -205,15 +225,19 @@ mod imp {
                     }
                 }
                 self.pending = None;
-                mf_startup();
+                let Some(create) = mf() else {
+                    self.failed = Some(want.to_path_buf());
+                    return false;
+                };
                 let Some(win) = self.window(main) else {
                     self.failed = Some(want.to_path_buf());
                     return false;
                 };
                 let url = HSTRING::from(want.as_os_str());
-                let mut out: Option<IMFPMediaPlayer> = None;
-                let ok = unsafe { MFPCreateMediaPlayer(&url, autoplay, MFP_OPTION_NONE, None, Some(win), Some(&mut out)) };
-                match (ok, out) {
+                let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
+                let hr = unsafe { create(windows::core::PCWSTR(url.as_ptr()), BOOL::from(autoplay), MFP_OPTION_NONE, std::ptr::null_mut(), win, &mut raw) };
+                let out = (hr.is_ok() && !raw.is_null()).then(|| unsafe { IMFPMediaPlayer::from_raw(raw) });
+                match (hr.ok(), out) {
                     (Ok(()), Some(p)) => unsafe {
                         let _ = p.SetMute(muted);
                         let _ = p.SetVolume(volume.clamp(0.0, 1.0));

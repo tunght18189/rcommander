@@ -11,6 +11,7 @@ mod panel;
 mod platform;
 mod preview;
 mod themeui;
+mod video;
 mod winshell;
 
 fn main() -> eframe::Result {

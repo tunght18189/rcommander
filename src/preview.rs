@@ -29,6 +29,8 @@ pub fn own_preview(ext: &str) -> bool {
 
 pub enum Loaded {
     Image { w: u32, h: u32, orig: (u32, u32), rgba: Vec<u8> },
+    /// GIF động: các khung hình (rộng, cao, rgba, thời gian hiện – ms)
+    Anim { orig: (u32, u32), frames: Vec<(u32, u32, Vec<u8>, u32)> },
     Text { text: String, truncated: bool, encoding: &'static str },
     Hex(String),
     Folder { dirs: usize, files: usize, size: u64, items: Vec<(String, bool)>, more: bool },
@@ -46,6 +48,7 @@ pub enum Content {
     Empty,
     Loading,
     Image { tex: egui::TextureHandle, orig: (u32, u32) },
+    Anim { frames: Vec<(egui::TextureHandle, u32)>, orig: (u32, u32), total_ms: u64 },
     Text { text: String, truncated: bool, encoding: &'static str },
     Hex(String),
     Folder { dirs: usize, files: usize, size: u64, items: Vec<(String, bool)>, more: bool },
@@ -65,7 +68,11 @@ pub struct Previewer {
     pub path: Option<PathBuf>,
     pub content: Content,
     pub meta: Option<(u64, String, bool)>, // size, modified, is_dir
-    pub fit: bool,
+    /// Mức phóng ảnh (None = vừa khung) và độ dịch khi kéo ảnh
+    pub zoom: Option<f32>,
+    pub pan: egui::Vec2,
+    /// lúc bắt đầu chạy ảnh động
+    pub anim_start: std::time::Instant,
 }
 
 impl Previewer {
@@ -82,7 +89,9 @@ impl Previewer {
             path: None,
             content: Content::Empty,
             meta: None,
-            fit: true,
+            zoom: None,
+            pan: egui::Vec2::ZERO,
+            anim_start: std::time::Instant::now(),
         }
     }
 
@@ -92,6 +101,8 @@ impl Previewer {
         }
         self.path = path.clone();
         self.meta = None;
+        self.zoom = None;
+        self.pan = egui::Vec2::ZERO;
         match path {
             None => {
                 self.content = Content::Empty;
@@ -132,6 +143,20 @@ impl Previewer {
                         egui::TextureOptions::LINEAR,
                     );
                     Content::Image { tex, orig }
+                }
+                Loaded::Anim { orig, frames } => {
+                    let mut total_ms = 0u64;
+                    let frames = frames
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (w, h, rgba, ms))| {
+                            total_ms += ms as u64;
+                            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                            (ctx.load_texture(format!("anim-{}-{i}", r.path.display()), img, egui::TextureOptions::LINEAR), ms)
+                        })
+                        .collect();
+                    self.anim_start = std::time::Instant::now();
+                    Content::Anim { frames, orig, total_ms: total_ms.max(1) }
                 }
                 Loaded::Text { text, truncated, encoding } => Content::Text { text, truncated, encoding },
                 Loaded::Hex(s) => Content::Hex(s),
@@ -177,15 +202,21 @@ fn load(p: &Path) -> Loaded {
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     if IMAGE_EXT.contains(&ext.as_str()) && md.len() <= IMAGE_FILE_LIMIT {
+        if ext == "gif"
+            && let Some(a) = load_gif_anim(p)
+        {
+            return a;
+        }
         match load_image(p) {
             Ok(l) => return l,
             Err(e) => return Loaded::Error(tf("Không đọc được ảnh: {}", &[&e])),
         }
     }
     if crate::archive::is_archive(&ext) {
-        return match crate::archive::read_zip(p) {
+        return match crate::archive::read(p, &ext) {
             Ok(a) => Loaded::Archive(a),
-            Err(e) => Loaded::Error(tf("Không đọc được file nén: {}", &[&e])),
+            Err(crate::archive::ArchError::Locked) => Loaded::Error(t("🔒 File nén có mật khẩu cho cả danh sách file – cần mật khẩu mới xem được bên trong.").to_string()),
+            Err(crate::archive::ArchError::Other(e)) => Loaded::Error(tf("Không đọc được file nén: {}", &[&e])),
         };
     }
     // Windows: ảnh thu nhỏ do hệ thống tạo (video, PDF, ảnh RAW, PSD…)
@@ -259,6 +290,33 @@ fn load_image(p: &Path) -> std::result::Result<Loaded, String> {
     Ok(Loaded::Image { w: rgba.width(), h: rgba.height(), orig, rgba: rgba.into_raw() })
 }
 
+/// GIF có nhiều khung hình → ảnh động. None nếu chỉ có 1 khung hoặc lỗi.
+fn load_gif_anim(p: &Path) -> Option<Loaded> {
+    use image::AnimationDecoder;
+    let f = std::io::BufReader::new(std::fs::File::open(p).ok()?);
+    let dec = image::codecs::gif::GifDecoder::new(f).ok()?;
+    let mut frames = Vec::new();
+    let mut bytes = 0usize;
+    let mut orig = (0, 0);
+    for fr in dec.into_frames() {
+        let fr = fr.ok()?;
+        let (n, d) = fr.delay().numer_denom_ms();
+        // trình duyệt coi thời gian rất ngắn là 100 ms
+        let ms = match n / d.max(1) {
+            0..=10 => 100,
+            v => v,
+        };
+        let buf = fr.into_buffer();
+        orig = (buf.width(), buf.height());
+        bytes += buf.len();
+        if bytes > 400 * 1024 * 1024 || frames.len() >= 1500 {
+            break;
+        }
+        frames.push((buf.width(), buf.height(), buf.into_raw(), ms));
+    }
+    (frames.len() > 1).then_some(Loaded::Anim { orig, frames })
+}
+
 fn load_folder(p: &Path) -> Loaded {
     let rd = match std::fs::read_dir(p) {
         Ok(r) => r,
@@ -321,7 +379,15 @@ pub enum PreviewAction {
 
 /// Vẽ nội dung xem trước. Nếu `external` = true thì chỉ giữ chỗ cho trình xem của Windows
 /// và trả về vùng đó. `action` nhận việc người dùng bấm trong danh sách thư mục.
-pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bool, action: &mut Option<PreviewAction>) -> Option<egui::Rect> {
+/// Phát video/nhạc trong khung xem trước: trạng thái trình phát và nơi nhận lệnh từ các nút
+pub struct MediaUi<'a> {
+    pub info: Option<crate::video::VideoInfo>,
+    pub muted: &'a mut bool,
+    pub volume: &'a mut f32,
+    pub cmds: &'a mut Vec<crate::video::VideoCmd>,
+}
+
+pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bool, action: &mut Option<PreviewAction>, media: Option<MediaUi>) -> Option<egui::Rect> {
     let Some(path) = pv.path.clone() else {
         ui.centered_and_justified(|ui| ui.weak(t("Chọn một file để xem trước")));
         return None;
@@ -338,10 +404,26 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
             ui.weak(m);
         }
         match &pv.content {
-            Content::Image { orig, .. } => {
+            Content::Image { orig, .. } | Content::Anim { orig, .. } => {
                 ui.weak(format!("• {} × {}", orig.0, orig.1));
+                if let Content::Anim { frames, .. } = &pv.content {
+                    ui.weak(tf("• ảnh động, {} khung hình", &[&frames.len()]));
+                }
                 ui.separator();
-                ui.checkbox(&mut pv.fit, t("Vừa khung"));
+                if ui.selectable_label(pv.zoom.is_none(), t("Vừa khung")).clicked() {
+                    pv.zoom = None;
+                    pv.pan = egui::Vec2::ZERO;
+                }
+                if ui.selectable_label(pv.zoom == Some(1.0), "100%").clicked() {
+                    pv.zoom = Some(1.0);
+                    pv.pan = egui::Vec2::ZERO;
+                }
+                if let Some(z) = pv.zoom
+                    && z != 1.0
+                {
+                    ui.weak(format!("{:.0}%", z * 100.0));
+                }
+                ui.weak("ⓘ").on_hover_text(t("Lăn chuột để phóng to / thu nhỏ, kéo để di chuyển ảnh, bấm đúp: vừa khung ↔ 100%"));
             }
             Content::Text { encoding, truncated, .. } => {
                 ui.weak(format!("• {encoding}"));
@@ -355,6 +437,9 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
         }
     });
     ui.separator();
+    if let Some(m) = media {
+        return media_ui(ui, m);
+    }
     if external {
         let r = ui.available_rect_before_wrap();
         ui.allocate_rect(r, egui::Sense::hover());
@@ -375,20 +460,26 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
         Content::Error(e) => {
             ui.colored_label(egui::Color32::from_rgb(200, 60, 60), e);
         }
-        Content::Image { tex, .. } => {
-            let size = tex.resolution_vec2();
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                let avail = ui.available_size();
-                let scale = if pv.fit {
-                    (avail.x / size.x).min(avail.y / size.y).min(1.0)
-                } else {
-                    1.0
-                };
-                let s = size * scale;
-                ui.centered_and_justified(|ui| {
-                    ui.add(egui::Image::new((tex.id(), s)).fit_to_exact_size(s));
-                });
-            });
+        Content::Image { tex, orig } => {
+            // kích thước theo ảnh gốc (ảnh rất lớn được thu nhỏ khi nạp) → 100% = đúng điểm ảnh thật
+            let (id, size) = (tex.id(), egui::vec2(orig.0 as f32, orig.1 as f32));
+            image_view(ui, &mut pv.zoom, &mut pv.pan, id, size);
+        }
+        Content::Anim { frames, total_ms, orig } => {
+            // chọn khung hình theo thời gian đã chạy
+            let el = (pv.anim_start.elapsed().as_millis() as u64) % *total_ms;
+            let (mut acc, mut idx, mut left) = (0u64, 0usize, 0u64);
+            for (i, (_, ms)) in frames.iter().enumerate() {
+                acc += *ms as u64;
+                if el < acc {
+                    idx = i;
+                    left = acc - el;
+                    break;
+                }
+            }
+            let (id, size) = (frames[idx].0.id(), egui::vec2(orig.0 as f32, orig.1 as f32));
+            image_view(ui, &mut pv.zoom, &mut pv.pan, id, size);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(left.max(10)));
         }
         Content::Text { text, .. } => {
             let w = *wrap;
@@ -517,4 +608,107 @@ fn node_ui(ui: &mut egui::Ui, n: &crate::archive::Node, parent: String, open: bo
             });
         });
     }
+}
+
+/// Ảnh có phóng to (lăn chuột, quanh vị trí con trỏ), kéo để di chuyển, bấm đúp: vừa khung ↔ 100%
+fn image_view(ui: &mut egui::Ui, zoom: &mut Option<f32>, pan: &mut egui::Vec2, id: egui::TextureId, size: egui::Vec2) {
+    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+    if size.x < 1.0 || size.y < 1.0 {
+        return;
+    }
+    let fit = (rect.width() / size.x).min(rect.height() / size.y).min(1.0);
+    let mut z = zoom.unwrap_or(fit);
+    if resp.hovered() {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y + i.zoom_delta().ln() * 200.0);
+        if scroll.abs() > 0.1 {
+            let nz = (z * (scroll / 300.0).exp()).clamp(0.02, 32.0);
+            if let Some(m) = resp.hover_pos() {
+                // giữ nguyên điểm ảnh dưới con trỏ
+                let rel = m - (rect.center() + *pan);
+                *pan += rel - rel * (nz / z);
+            }
+            z = nz;
+            *zoom = Some(z);
+        }
+    }
+    if resp.dragged() {
+        *pan += resp.drag_delta();
+        if zoom.is_none() {
+            *zoom = Some(z);
+        }
+    }
+    if resp.double_clicked() {
+        *pan = egui::Vec2::ZERO;
+        *zoom = if zoom.is_some_and(|v| (v - 1.0).abs() < 0.001) { None } else { Some(1.0) };
+        z = zoom.unwrap_or(fit);
+    }
+    if zoom.is_none() {
+        *pan = egui::Vec2::ZERO;
+    }
+    let s = size * z;
+    let r = egui::Rect::from_center_size(rect.center() + *pan, s);
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    ui.painter().with_clip_rect(rect).image(id, r, uv, egui::Color32::WHITE);
+    if resp.hovered() && (s.x > rect.width() || s.y > rect.height()) {
+        ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+    }
+}
+
+fn fmt_secs(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
+}
+
+/// Vùng video (trả về để đặt cửa sổ video của Windows vào) + thanh điều khiển
+fn media_ui(ui: &mut egui::Ui, m: MediaUi) -> Option<egui::Rect> {
+    use crate::video::VideoCmd;
+    let avail = ui.available_rect_before_wrap();
+    let bar_h = 34.0;
+    let info = m.info.unwrap_or_default();
+    let video_rect = egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, (avail.max.y - bar_h).max(avail.min.y)));
+    let has_video = info.has_video != Some(false);
+    ui.allocate_rect(video_rect, egui::Sense::hover());
+    if has_video {
+        ui.painter().rect_filled(video_rect, 0.0, egui::Color32::BLACK);
+        if m.info.is_none() || info.has_video.is_none() {
+            ui.painter().text(video_rect.center(), egui::Align2::CENTER_CENTER, t("Đang mở…"), egui::TextStyle::Body.resolve(ui.style()), egui::Color32::GRAY);
+        }
+    } else {
+        // chỉ có tiếng (nhạc)
+        ui.painter().text(video_rect.center(), egui::Align2::CENTER_CENTER, "♫", egui::FontId::proportional(96.0), ui.visuals().weak_text_color());
+    }
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let icon = if info.playing { "⏸" } else { "▶" };
+        let tip = if info.playing { t("Tạm dừng (hoặc bấm vào video)") } else { t("Phát (hoặc bấm vào video)") };
+        if ui.add_sized([32.0, 26.0], egui::Button::new(egui::RichText::new(icon).size(16.0))).on_hover_text(tip).clicked() {
+            m.cmds.push(VideoCmd::Toggle);
+        }
+        ui.monospace(format!("{} / {}", fmt_secs(info.pos), if info.dur > 0.0 { fmt_secs(info.dur) } else { "--:--".into() }));
+        let rest = ui.available_width() - 130.0;
+        if rest > 40.0 && info.dur > 0.0 {
+            ui.spacing_mut().slider_width = rest;
+            let mut pos = info.pos;
+            if ui.add(egui::Slider::new(&mut pos, 0.0..=info.dur).show_value(false)).changed() {
+                m.cmds.push(VideoCmd::Seek(pos));
+            }
+        }
+        let snd = if *m.muted || *m.volume <= 0.0 { "🔇" } else { "🔊" };
+        if ui.button(snd).on_hover_text(t("Tắt / bật tiếng")).clicked() {
+            *m.muted = !*m.muted;
+            m.cmds.push(VideoCmd::Mute(*m.muted));
+        }
+        ui.spacing_mut().slider_width = 70.0;
+        if ui.add(egui::Slider::new(m.volume, 0.0..=1.0).show_value(false)).on_hover_text(t("Âm lượng")).changed() {
+            m.cmds.push(VideoCmd::Volume(*m.volume));
+            if *m.muted {
+                *m.muted = false;
+                m.cmds.push(VideoCmd::Mute(false));
+            }
+        }
+    });
+    if info.playing {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    has_video.then_some(video_rect)
 }

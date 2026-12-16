@@ -441,6 +441,16 @@ const EN: &[(&str, &str)] = &[
     ("🔒 Có file được đặt mật khẩu", "🔒 Some files are password-protected"),
     ("(file nén có quá nhiều mục, chỉ hiện một phần)", "(too many entries, only part of the archive is shown)"),
     ("{} file, {}", "{} file(s), {}"),
+    ("🔒 File nén có mật khẩu cho cả danh sách file – cần mật khẩu mới xem được bên trong.", "🔒 The archive's file list is password-protected – a password is needed to see inside."),
+    ("• ảnh động, {} khung hình", "• animated, {} frames"),
+    ("Lăn chuột để phóng to / thu nhỏ, kéo để di chuyển ảnh, bấm đúp: vừa khung ↔ 100%", "Scroll to zoom in / out, drag to move the image, double-click: fit ↔ 100%"),
+    ("Đang mở…", "Opening…"),
+    ("Tạm dừng (hoặc bấm vào video)", "Pause (or click the video)"),
+    ("Phát (hoặc bấm vào video)", "Play (or click the video)"),
+    ("Tắt / bật tiếng", "Mute / unmute"),
+    ("Âm lượng", "Volume"),
+    ("Phát video / nhạc ngay trong khung xem trước", "Play video / music right in the preview pane"),
+    ("Tự phát khi chọn file", "Autoplay when selected"),
     ("1 khung", "1 panel"),
     ("Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Tab để chuyển sang khung kia (Ctrl+F9)", "Show only one file panel, full height. Tab switches to the other panel (Ctrl+F9)"),
     ("Chỉ 1 khung duyệt file  (Ctrl+F9)", "Single file panel  (Ctrl+F9)"),
@@ -462,7 +472,7 @@ mod tests {
     #[test]
     fn all_strings_translated() {
         let keys: std::collections::HashSet<&str> = EN.iter().map(|(k, _)| *k).collect();
-        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs"), include_str!("colorpick.rs"), include_str!("themeui.rs"), include_str!("archive.rs")];
+        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs"), include_str!("colorpick.rs"), include_str!("themeui.rs"), include_str!("archive.rs"), include_str!("video.rs")];
         let mut missing = Vec::new();
         for src in srcs {
             for pat in ["tr(\"", "t(\"", "tf(\""] {

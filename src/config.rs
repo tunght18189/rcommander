@@ -477,6 +477,12 @@ pub struct Config {
     pub active_mark: u8,
     /// Độ dày vạch màu đánh dấu khung đang dùng (px)
     pub active_mark_size: f32,
+    /// Phát video / nhạc ngay trong khung xem trước
+    pub media_preview: bool,
+    /// Tự phát khi chọn file
+    pub media_autoplay: bool,
+    pub media_muted: bool,
+    pub media_volume: f32,
 }
 
 impl Default for Config {
@@ -606,6 +612,10 @@ impl Default for Config {
             scrollbar_color: None,
             active_mark: 1,
             active_mark_size: 3.0,
+            media_preview: true,
+            media_autoplay: true,
+            media_muted: false,
+            media_volume: 0.8,
         }
     }
 }

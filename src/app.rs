@@ -147,6 +147,9 @@ pub struct App {
     preview_w: f32,
     icons: IconCache,
     host: PreviewHost,
+    /// trình phát video / nhạc trong khung xem trước
+    video: crate::video::VideoPlayer,
+    video_rect: Option<Rect>,
     hwnd: Option<winshell::Hwnd>,
     /// vùng dành cho trình xem của Windows trong khung hình này
     host_rect: Option<Rect>,
@@ -238,6 +241,8 @@ impl App {
             preview_w: 0.0,
             icons: IconCache::new(&ctx),
             host: PreviewHost::new(),
+            video: crate::video::VideoPlayer::new(),
+            video_rect: None,
             hwnd: None,
             host_rect: None,
             host_path: None,
@@ -2020,9 +2025,15 @@ impl App {
         egui::Frame::NONE.fill(path_fill).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(edit) = &mut tab.path_edit {
-                let r = ui.add(egui::TextEdit::singleline(edit).desired_width(f32::INFINITY));
+                let out = egui::TextEdit::singleline(edit).desired_width(f32::INFINITY).show(ui);
+                let r = out.response;
                 if !r.has_focus() && !r.lost_focus() {
+                    // lần đầu: chọn hết đường dẫn để gõ đè lên, giống Explorer
                     r.request_focus();
+                    let mut st = out.state;
+                    let n = edit.chars().count();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+                    st.store(ui.ctx(), r.id);
                 }
                 if r.lost_focus() {
                     if ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -2774,6 +2785,12 @@ impl App {
                         changed |= ui
                             .checkbox(&mut self.cfg.shell_preview, tr("Dùng trình xem trước của Windows cho PDF, Word, Excel… (giống Explorer)"))
                             .changed();
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut self.cfg.media_preview, tr("Phát video / nhạc ngay trong khung xem trước")).changed();
+                            ui.add_enabled_ui(self.cfg.media_preview, |ui| {
+                                changed |= ui.checkbox(&mut self.cfg.media_autoplay, tr("Tự phát khi chọn file")).changed();
+                            });
+                        });
                         changed |= ui.checkbox(&mut self.cfg.show_icons, tr("Icon file theo Windows")).changed();
                         changed |= ui.checkbox(&mut self.cfg.dir_brackets, tr("Tên thư mục trong dấu [ ]")).changed();
                         changed |= ui
@@ -3060,7 +3077,7 @@ impl App {
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.set_min_size(Vec2::new(300.0, 200.0));
-                self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action);
+                self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action, None);
             });
         if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.viewer_open = false;
@@ -3299,9 +3316,24 @@ impl eframe::App for App {
 
         // file cần xem trước & có dùng trình xem của Windows không
         let target = self.tab().current().filter(|e| !e.is_parent && !e.is_dir).map(|e| (e.path.clone(), e.ext.clone()));
+        // video / nhạc: phát ngay trong khung xem trước
+        let media_path = match &target {
+            Some((p, ext))
+                if self.cfg.media_preview
+                    && self.cfg.show_preview
+                    && !self.viewer_open
+                    && crate::video::is_media(ext)
+                    && crate::video::VideoPlayer::supported()
+                    && !self.video.failed_for(p) =>
+            {
+                Some(p.clone())
+            }
+            _ => None,
+        };
         let external_path = match &target {
             Some((p, ext))
-                if self.cfg.shell_preview
+                if media_path.is_none()
+                    && self.cfg.shell_preview
                     && (self.cfg.show_preview || self.viewer_open)
                     && !preview::own_preview(ext)
                     && self.host.has_handler(ext)
@@ -3313,6 +3345,8 @@ impl eframe::App for App {
         };
         let external = external_path.is_some();
         self.host_rect = None;
+        self.video_rect = None;
+        let mut vcmds: Vec<crate::video::VideoCmd> = Vec::new();
 
         if self.cfg.show_preview {
             let total_w = ctx.content_rect().width();
@@ -3323,7 +3357,18 @@ impl eframe::App for App {
                 .size_range(200.0..=(total_w - 300.0).max(250.0))
                 .show(ui, |ui| {
                     if !self.viewer_open {
-                        self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action);
+                        let media = media_path.as_ref().map(|_| preview::MediaUi {
+                            info: self.video.info(),
+                            muted: &mut self.cfg.media_muted,
+                            volume: &mut self.cfg.media_volume,
+                            cmds: &mut vcmds,
+                        });
+                        let r = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action, media);
+                        if media_path.is_some() {
+                            self.video_rect = r;
+                        } else {
+                            self.host_rect = r;
+                        }
                     } else {
                         ui.weak(tr("Đang xem trong cửa sổ lớn (F3)"));
                     }
@@ -3447,6 +3492,33 @@ impl eframe::App for App {
         self.host_path = want.map(|p| p.to_path_buf());
         if self.host.update(self.hwnd, want, phys) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
+
+        // --- video / nhạc
+        for c in vcmds {
+            use crate::video::VideoCmd;
+            match c {
+                VideoCmd::Toggle => self.video.toggle(),
+                VideoCmd::Seek(s) => self.video.seek(s),
+                VideoCmd::Mute(m) => {
+                    self.video.set_mute(m);
+                    self.dirty = true;
+                }
+                VideoCmd::Volume(v) => {
+                    self.video.set_volume(v);
+                    self.dirty = true;
+                }
+            }
+        }
+        let vphys = self.video_rect.filter(|_| !blocked).map(|r| winshell::Rect {
+            left: (r.min.x * ppp).round() as i32,
+            top: (r.min.y * ppp).round() as i32,
+            right: (r.max.x * ppp).round() as i32,
+            bottom: (r.max.y * ppp).round() as i32,
+        });
+        let (auto, muted, vol) = (self.cfg.media_autoplay, self.cfg.media_muted, self.cfg.media_volume);
+        if self.video.update(self.hwnd, media_path.as_deref(), vphys, auto, muted, vol) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
         // tiêu đề cửa sổ / taskbar = chỉ tên thư mục (tab) đang mở, giống Explorer

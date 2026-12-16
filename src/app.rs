@@ -771,7 +771,8 @@ impl App {
                     let (same, other): (Vec<PathBuf>, Vec<PathBuf>) =
                         files.into_iter().partition(|f| f.parent().is_some_and(|pp| path_key(pp) == path_key(&dest)));
                     if !same.is_empty() && kind == JobKind::Copy {
-                        self.jobs.push(fsutil::spawn_job(kind, same, dest.clone(), Overwrite::RenameNew, ctx.clone()));
+                        self.release_preview();
+                    self.jobs.push(fsutil::spawn_job(kind, same, dest.clone(), Overwrite::RenameNew, ctx.clone()));
                     }
                     if !other.is_empty() {
                         self.apply(Action::DropCopy { files: other, dest, kind }, ctx);
@@ -831,6 +832,7 @@ impl App {
                     self.open_dialog(Dialog::Delete { sources, permanent });
                 } else {
                     let k = if permanent { JobKind::DeleteForever } else { JobKind::Trash };
+                    self.release_preview();
                     self.jobs.push(fsutil::spawn_job(k, sources, PathBuf::new(), Overwrite::Skip, ctx.clone()));
                 }
             }
@@ -1113,6 +1115,7 @@ impl App {
                 let names: Vec<String> = files.iter().filter_map(dup).collect();
                 if names.is_empty() {
                     let n = files.len();
+                    self.release_preview();
                     self.jobs.push(fsutil::spawn_job(kind, files, dest.clone(), Overwrite::Skip, ctx.clone()));
                     let msg = if kind == JobKind::Move { "Đang di chuyển {} mục vào {}" } else { "Đang sao chép {} mục vào {}" };
                     self.set_status(tf(msg, &[&n, &fsutil::file_name(&dest)]));
@@ -1845,6 +1848,18 @@ impl App {
         ui.allocate_rect(avail, Sense::hover());
     }
 
+    /// Trình xem trước của Windows và trình phát video giữ file mở. Đóng chúng trước khi xóa /
+    /// di chuyển, nếu không Windows chỉ đánh dấu "chờ xóa": file vẫn còn đó nhưng không mở được.
+    fn release_preview(&mut self) {
+        self.host.close();
+        self.video.close();
+    }
+
+    /// Đang có việc xóa / di chuyển chạy nền: tạm không mở file trong khung xem trước
+    fn file_job_running(&self) -> bool {
+        self.jobs.iter().any(|j| j.kind != JobKind::Copy && !j.state.lock().unwrap().finished)
+    }
+
     /// Khung duyệt file + dấu hiệu khung đang dùng. Vạch màu (phía trên / bên trái) có chỗ riêng,
     /// cách nội dung một khoảng, nên không đè lên nội dung.
     fn file_panel(&mut self, ui: &mut egui::Ui, p: usize, rect: Rect, acts: &mut Vec<Action>) {
@@ -2536,7 +2551,8 @@ impl App {
                         }
                     });
                     if let Some(ow) = choice {
-                        self.jobs.push(fsutil::spawn_job(*kind, sources.clone(), dest.clone(), ow, ctx.clone()));
+                        self.release_preview();
+                    self.jobs.push(fsutil::spawn_job(*kind, sources.clone(), dest.clone(), ow, ctx.clone()));
                         close = true;
                     }
                 }
@@ -2570,7 +2586,8 @@ impl App {
                         if ui.button(RichText::new(format!("  {verb}  ")).strong()).clicked() || (enter && r.lost_focus()) {
                             let dest_p = PathBuf::from(dest.trim().trim_matches('"'));
                             let dest_p = if dest_p.is_relative() { self.tab().path.join(dest_p) } else { dest_p };
-                            self.jobs.push(fsutil::spawn_job(*kind, sources.clone(), dest_p, *overwrite, ctx.clone()));
+                            self.release_preview();
+                    self.jobs.push(fsutil::spawn_job(*kind, sources.clone(), dest_p, *overwrite, ctx.clone()));
                             self.tab_mut().selected.clear();
                             close = true;
                         }
@@ -2630,6 +2647,8 @@ impl App {
                         if ui.button(tr("Đổi tên")).clicked() || (enter && r.lost_focus()) {
                             let np = path.with_file_name(name.trim());
                             if np != *path {
+                                self.host.close();
+                                self.video.close();
                                 match std::fs::rename(&*path, &np) {
                                     Ok(()) => {
                                         let hidden = self.cfg.show_hidden;
@@ -2667,7 +2686,8 @@ impl App {
                         }
                         if b.clicked() || enter {
                             let k = if *permanent { JobKind::DeleteForever } else { JobKind::Trash };
-                            self.jobs.push(fsutil::spawn_job(k, sources.clone(), PathBuf::new(), Overwrite::Skip, ctx.clone()));
+                            self.release_preview();
+                    self.jobs.push(fsutil::spawn_job(k, sources.clone(), PathBuf::new(), Overwrite::Skip, ctx.clone()));
                             self.tab_mut().selected.clear();
                             close = true;
                         }
@@ -2688,7 +2708,8 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(RichText::new(tr("Xóa vĩnh viễn")).color(Color32::from_rgb(200, 60, 60))).clicked() {
                             let src: Vec<PathBuf> = items.iter().map(|(p, _)| p.clone()).collect();
-                            self.jobs.push(fsutil::spawn_job(JobKind::DeleteForever, src, PathBuf::new(), Overwrite::Skip, ctx.clone()));
+                            self.release_preview();
+                    self.jobs.push(fsutil::spawn_job(JobKind::DeleteForever, src, PathBuf::new(), Overwrite::Skip, ctx.clone()));
                             close = true;
                         }
                         let b = ui.button(tr("Không xóa"));
@@ -3488,7 +3509,8 @@ impl eframe::App for App {
             right: (r.max.x * ppp).round() as i32,
             bottom: (r.max.y * ppp).round() as i32,
         });
-        let want = if self.host_rect.is_some() { external_path.as_deref() } else { None };
+        let busy = self.file_job_running();
+        let want = if self.host_rect.is_some() && !busy { external_path.as_deref() } else { None };
         self.host_path = want.map(|p| p.to_path_buf());
         if self.host.update(self.hwnd, want, phys) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
@@ -3517,7 +3539,8 @@ impl eframe::App for App {
             bottom: (r.max.y * ppp).round() as i32,
         });
         let (auto, muted, vol) = (self.cfg.media_autoplay, self.cfg.media_muted, self.cfg.media_volume);
-        if self.video.update(self.hwnd, media_path.as_deref(), vphys, auto, muted, vol) {
+        let vwant = if busy { None } else { media_path.as_deref() };
+        if self.video.update(self.hwnd, vwant, vphys, auto, muted, vol) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 

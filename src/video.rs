@@ -381,6 +381,9 @@ mod imp {
         pub fn failed_for(&self, _p: &Path) -> bool {
             !Self::supported()
         }
+        pub fn close(&mut self) {
+            self.path = None;
+        }
         pub fn update(&mut self, _h: Option<Hwnd>, want: Option<&Path>, _r: Option<Rect>, _a: bool, _m: bool, _v: f32) -> bool {
             if want.map(|p| p.to_path_buf()) != self.path {
                 self.path = want.map(|p| p.to_path_buf());

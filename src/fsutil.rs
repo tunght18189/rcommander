@@ -431,6 +431,39 @@ fn err(job: &Job, msg: String) {
     job.state.lock().unwrap().errors.push(msg);
 }
 
+/// File đang bị chương trình khác mở (trình xem trước, Explorer, phần mềm diệt virus…):
+/// thử lại vài lần trong khoảng 2 giây trước khi báo lỗi. Chỉ thử lại khi lỗi là do bị khóa.
+fn retry_locked<T>(p: &Path, mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut last = String::new();
+    for i in 0..8 {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                let locked = is_locked_error(&e);
+                last = e;
+                if !locked {
+                    break;
+                }
+            }
+        }
+        if fs::symlink_metadata(p).is_err() {
+            break; // nguồn không còn nữa – không thử lại
+        }
+        std::thread::sleep(std::time::Duration::from_millis(if i < 3 { 120 } else { 300 }));
+    }
+    Err(last)
+}
+
+/// Lỗi "file đang được dùng" (ERROR_SHARING_VIOLATION 32, ERROR_LOCK_VIOLATION 33, truy cập bị từ chối 5)
+fn is_locked_error(e: &str) -> bool {
+    ["os error 32", "os error 33", "os error 5)", "0x80070020", "0x80070021", "0x80070005"].iter().any(|k| e.contains(k))
+}
+
+/// io::Error → chuỗi giữ mã lỗi hệ thống để nhận biết lỗi bị khóa
+fn io_err(e: std::io::Error) -> String {
+    e.to_string()
+}
+
 fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egui::Context) {
     match job.kind {
         JobKind::Trash => {
@@ -440,8 +473,10 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                     break;
                 }
                 job.state.lock().unwrap().current = s.display().to_string();
-                if let Err(e) = trash::delete(s) {
-                    if fs::symlink_metadata(s).is_ok() {
+                if let Err(e) = retry_locked(s, || trash::delete(s).map_err(|e| e.to_string())) {
+                    if is_locked_error(&e) {
+                        err(job, tf("{}: file đang được chương trình khác mở, hãy đóng chương trình đó rồi thử lại", &[&s.display()]));
+                    } else if fs::symlink_metadata(s).is_ok() {
                         job.state.lock().unwrap().not_recycled.push((s.clone(), e.to_string()));
                     } else {
                         err(job, format!("{}: {e}", s.display()));
@@ -458,11 +493,14 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                     break;
                 }
                 job.state.lock().unwrap().current = s.display().to_string();
-                let r = if fs::symlink_metadata(s).map(|m| m.is_dir()).unwrap_or(false) {
-                    fs::remove_dir_all(s)
-                } else {
-                    fs::remove_file(s)
-                };
+                let r = retry_locked(s, || {
+                    if fs::symlink_metadata(s).map(|m| m.is_dir()).unwrap_or(false) {
+                        fs::remove_dir_all(s)
+                    } else {
+                        fs::remove_file(s)
+                    }
+                    .map_err(io_err)
+                });
                 if let Err(e) = r {
                     err(job, format!("{}: {e}", s.display()));
                 }
@@ -500,7 +538,7 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                 }
                 let Some(t) = resolve_target(job, &t, ow) else { continue };
                 job.state.lock().unwrap().created.push(t.clone());
-                if job.kind == JobKind::Move && fs::rename(&s, &t).is_ok() {
+                if job.kind == JobKind::Move && retry_locked(&s, || fs::rename(&s, &t).map_err(io_err)).is_ok() {
                     job.state.lock().unwrap().done_files += 1;
                     continue;
                 }
@@ -674,5 +712,18 @@ mod tests {
         assert_eq!(parent_dir(&p(r"\\nas\Docs\GKF")), Some(p(r"\\nas\Docs\")));
         assert_eq!(parent_dir(&p(r"\\nas\Docs\GKF\2026")), Some(p(r"\\nas\Docs\GKF")));
         assert_eq!(parent_dir(&p(r"\\nas")), None);
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    #[test]
+    fn locked_detection() {
+        let e = std::io::Error::from_raw_os_error(32).to_string();
+        assert!(super::is_locked_error(&e), "{e}");
+        // khác ổ đĩa (ERROR_NOT_SAME_DEVICE 17 / EXDEV 18) – không thử lại
+        assert!(!super::is_locked_error(&std::io::Error::from_raw_os_error(17).to_string()));
+        assert!(!super::is_locked_error(&std::io::Error::from_raw_os_error(18).to_string()));
+        assert!(super::is_locked_error("windows error: x (0x80070020)"));
     }
 }

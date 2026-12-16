@@ -451,6 +451,7 @@ const EN: &[(&str, &str)] = &[
     ("Âm lượng", "Volume"),
     ("Phát video / nhạc ngay trong khung xem trước", "Play video / music right in the preview pane"),
     ("Tự phát khi chọn file", "Autoplay when selected"),
+    ("{}: file đang được chương trình khác mở, hãy đóng chương trình đó rồi thử lại", "{}: the file is open in another program – close it and try again"),
     ("1 khung", "1 panel"),
     ("Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Tab để chuyển sang khung kia (Ctrl+F9)", "Show only one file panel, full height. Tab switches to the other panel (Ctrl+F9)"),
     ("Chỉ 1 khung duyệt file  (Ctrl+F9)", "Single file panel  (Ctrl+F9)"),

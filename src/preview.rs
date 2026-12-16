@@ -24,7 +24,7 @@ const IMAGE_EXT: &[&str] = &[
 
 /// Loại file mà chương trình tự xem trước tốt hơn trình xem của Windows
 pub fn own_preview(ext: &str) -> bool {
-    TEXT_EXT.contains(&ext) || IMAGE_EXT.contains(&ext)
+    TEXT_EXT.contains(&ext) || IMAGE_EXT.contains(&ext) || crate::archive::is_archive(ext)
 }
 
 pub enum Loaded {
@@ -32,6 +32,7 @@ pub enum Loaded {
     Text { text: String, truncated: bool, encoding: &'static str },
     Hex(String),
     Folder { dirs: usize, files: usize, size: u64, items: Vec<(String, bool)>, more: bool },
+    Archive(crate::archive::ArchiveInfo),
     Error(String),
 }
 
@@ -48,6 +49,7 @@ pub enum Content {
     Text { text: String, truncated: bool, encoding: &'static str },
     Hex(String),
     Folder { dirs: usize, files: usize, size: u64, items: Vec<(String, bool)>, more: bool },
+    Archive(crate::archive::ArchiveInfo),
     Error(String),
 }
 
@@ -136,6 +138,7 @@ impl Previewer {
                 Loaded::Folder { dirs, files, size, items, more } => {
                     Content::Folder { dirs, files, size, items, more }
                 }
+                Loaded::Archive(a) => Content::Archive(a),
                 Loaded::Error(e) => Content::Error(e),
             };
         }
@@ -178,6 +181,12 @@ fn load(p: &Path) -> Loaded {
             Ok(l) => return l,
             Err(e) => return Loaded::Error(tf("Không đọc được ảnh: {}", &[&e])),
         }
+    }
+    if crate::archive::is_archive(&ext) {
+        return match crate::archive::read_zip(p) {
+            Ok(a) => Loaded::Archive(a),
+            Err(e) => Loaded::Error(tf("Không đọc được file nén: {}", &[&e])),
+        };
     }
     // Windows: ảnh thu nhỏ do hệ thống tạo (video, PDF, ảnh RAW, PSD…)
     if !TEXT_EXT.contains(&ext.as_str())
@@ -404,6 +413,7 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
                 );
             });
         }
+        Content::Archive(a) => archive_ui(ui, a, &path),
         Content::Folder { dirs, files, size, items, more } => {
             ui.label(tf("{} thư mục, {} file ({})", &[&dirs, &files, &fmt_size(*size)]));
             ui.separator();
@@ -449,4 +459,62 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
         }
     }
     None
+}
+
+/// Xem trước file nén: tóm tắt, nhận xét có thư mục chung hay không, cây thư mục bên trong
+fn archive_ui(ui: &mut egui::Ui, a: &crate::archive::ArchiveInfo, path: &Path) {
+    ui.label(tf("{} thư mục, {} file • {} khi giải nén (nén: {})", &[&a.dirs, &a.files, &fmt_size(a.size), &fmt_size(a.packed)]));
+    let (ok, warn) = (egui::Color32::from_rgb(40, 150, 70), egui::Color32::from_rgb(210, 120, 20));
+    let top = &a.root.children;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if top.is_empty() {
+            ui.weak(t("File nén trống"));
+        } else if let Some(n) = a.single_root() {
+            ui.colored_label(ok, tf("✔ Tất cả nằm trong thư mục “{}”", &[&n]));
+            ui.weak(t("Có thể giải nén ngay tại đây (Extract here) mà không bị lẫn file."));
+        } else {
+            let d = top.iter().filter(|n| n.is_dir).count();
+            let f = top.len() - d;
+            ui.colored_label(warn, tf("⚠ Không có thư mục chung: {} thư mục và {} file nằm ngay ở gốc", &[&d, &f]));
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.weak(tf("Nên giải nén vào thư mục mới (Extract to “{}\\”).", &[&stem]));
+        }
+        if a.encrypted {
+            ui.colored_label(warn, t("🔒 Có file được đặt mật khẩu"));
+        }
+    });
+    if a.truncated {
+        ui.weak(t("(file nén có quá nhiều mục, chỉ hiện một phần)"));
+    }
+    ui.separator();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        // một thư mục chung thì mở sẵn
+        let open_top = a.single_root().is_some();
+        for n in top {
+            node_ui(ui, n, String::new(), open_top);
+        }
+    });
+}
+
+fn node_ui(ui: &mut egui::Ui, n: &crate::archive::Node, parent: String, open: bool) {
+    let key = format!("{parent}/{}", n.name);
+    if n.is_dir {
+        let head = egui::RichText::new(format!("📁 {}", n.name)).strong();
+        let r = egui::CollapsingHeader::new(head).id_salt(("zip", &key)).default_open(open).show(ui, |ui| {
+            for c in &n.children {
+                node_ui(ui, c, key.clone(), false);
+            }
+        });
+        r.header_response.on_hover_text(tf("{} file, {}", &[&n.files, &fmt_size(n.size)]));
+    } else {
+        ui.horizontal(|ui| {
+            ui.add_space(18.0);
+            ui.label(format!("📄 {}", n.name));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(fmt_size(n.size));
+            });
+        });
+    }
 }

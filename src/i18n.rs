@@ -431,6 +431,16 @@ const EN: &[(&str, &str)] = &[
     ("Chỉ tô thanh đường dẫn", "Path bar color only"),
     ("Độ dày:", "Thickness:"),
     ("Màu:", "Color:"),
+    ("Không đọc được file nén: {}", "Can't read the archive: {}"),
+    ("{} thư mục, {} file • {} khi giải nén (nén: {})", "{} folder(s), {} file(s) • {} unpacked ({} packed)"),
+    ("File nén trống", "The archive is empty"),
+    ("✔ Tất cả nằm trong thư mục “{}”", "✔ Everything is inside the folder “{}”"),
+    ("Có thể giải nén ngay tại đây (Extract here) mà không bị lẫn file.", "Safe to use Extract here: files won't be mixed with others."),
+    ("⚠ Không có thư mục chung: {} thư mục và {} file nằm ngay ở gốc", "⚠ No common folder: {} folder(s) and {} file(s) at the top level"),
+    ("Nên giải nén vào thư mục mới (Extract to “{}\\”).", "Better extract to a new folder (Extract to “{}\\”)."),
+    ("🔒 Có file được đặt mật khẩu", "🔒 Some files are password-protected"),
+    ("(file nén có quá nhiều mục, chỉ hiện một phần)", "(too many entries, only part of the archive is shown)"),
+    ("{} file, {}", "{} file(s), {}"),
     ("1 khung", "1 panel"),
     ("Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Tab để chuyển sang khung kia (Ctrl+F9)", "Show only one file panel, full height. Tab switches to the other panel (Ctrl+F9)"),
     ("Chỉ 1 khung duyệt file  (Ctrl+F9)", "Single file panel  (Ctrl+F9)"),
@@ -452,7 +462,7 @@ mod tests {
     #[test]
     fn all_strings_translated() {
         let keys: std::collections::HashSet<&str> = EN.iter().map(|(k, _)| *k).collect();
-        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs"), include_str!("colorpick.rs"), include_str!("themeui.rs")];
+        let srcs = [include_str!("app.rs"), include_str!("preview.rs"), include_str!("fsutil.rs"), include_str!("config.rs"), include_str!("colorpick.rs"), include_str!("themeui.rs"), include_str!("archive.rs")];
         let mut missing = Vec::new();
         for src in srcs {
             for pat in ["tr(\"", "t(\"", "tf(\""] {

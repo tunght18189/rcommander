@@ -29,6 +29,8 @@ pub enum VideoCmd {
     Seek(f64),
     Mute(bool),
     Volume(f32),
+    /// đổi tùy chọn tự phát (chỉ để lưu cài đặt)
+    Autoplay,
 }
 
 #[cfg(windows)]

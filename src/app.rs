@@ -150,6 +150,8 @@ pub struct App {
     /// trình phát video / nhạc trong khung xem trước
     video: crate::video::VideoPlayer,
     video_rect: Option<Rect>,
+    /// file video được bấm ▶ khi tắt tự phát
+    media_started: Option<PathBuf>,
     hwnd: Option<winshell::Hwnd>,
     /// vùng dành cho trình xem của Windows trong khung hình này
     host_rect: Option<Rect>,
@@ -243,6 +245,7 @@ impl App {
             host: PreviewHost::new(),
             video: crate::video::VideoPlayer::new(),
             video_rect: None,
+            media_started: None,
             hwnd: None,
             host_rect: None,
             host_path: None,
@@ -3364,6 +3367,11 @@ impl eframe::App for App {
             }
             _ => None,
         };
+        // tắt tự phát: chưa mở trình phát cho tới khi bấm ▶
+        if self.media_started.as_ref() != media_path.as_ref() {
+            self.media_started = None;
+        }
+        let media_idle = media_path.is_some() && !self.cfg.media_autoplay && self.media_started.is_none();
         let external = external_path.is_some();
         self.host_rect = None;
         self.video_rect = None;
@@ -3383,6 +3391,8 @@ impl eframe::App for App {
                             muted: &mut self.cfg.media_muted,
                             volume: &mut self.cfg.media_volume,
                             cmds: &mut vcmds,
+                            idle: media_idle,
+                            autoplay: &mut self.cfg.media_autoplay,
                         });
                         let r = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action, media);
                         if media_path.is_some() {
@@ -3520,7 +3530,9 @@ impl eframe::App for App {
         for c in vcmds {
             use crate::video::VideoCmd;
             match c {
+                VideoCmd::Toggle if media_idle => self.media_started = media_path.clone(),
                 VideoCmd::Toggle => self.video.toggle(),
+                VideoCmd::Autoplay => self.dirty = true,
                 VideoCmd::Seek(s) => self.video.seek(s),
                 VideoCmd::Mute(m) => {
                     self.video.set_mute(m);
@@ -3538,8 +3550,11 @@ impl eframe::App for App {
             right: (r.max.x * ppp).round() as i32,
             bottom: (r.max.y * ppp).round() as i32,
         });
-        let (auto, muted, vol) = (self.cfg.media_autoplay, self.cfg.media_muted, self.cfg.media_volume);
-        let vwant = if busy { None } else { media_path.as_deref() };
+        // bấm ▶ khi tắt tự phát → mở trình phát và phát luôn
+        let auto = self.cfg.media_autoplay || self.media_started.is_some();
+        let (muted, vol) = (self.cfg.media_muted, self.cfg.media_volume);
+        let media_idle = media_path.is_some() && !self.cfg.media_autoplay && self.media_started.is_none();
+        let vwant = if busy || media_idle { None } else { media_path.as_deref() };
         if self.video.update(self.hwnd, vwant, vphys, auto, muted, vol) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

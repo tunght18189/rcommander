@@ -385,6 +385,9 @@ pub struct MediaUi<'a> {
     pub muted: &'a mut bool,
     pub volume: &'a mut f32,
     pub cmds: &'a mut Vec<crate::video::VideoCmd>,
+    /// chưa phát: hiện ảnh thu nhỏ + nút ▶ (chưa mở file)
+    pub idle: bool,
+    pub autoplay: &'a mut bool,
 }
 
 pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bool, action: &mut Option<PreviewAction>, media: Option<MediaUi>) -> Option<egui::Rect> {
@@ -438,7 +441,26 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
     });
     ui.separator();
     if let Some(m) = media {
-        return media_ui(ui, m);
+        if !m.idle {
+            return media_ui(ui, m);
+        }
+        // chưa phát: ảnh thu nhỏ của video + thanh có nút ▶
+        let avail = ui.available_rect_before_wrap();
+        let top = egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, (avail.max.y - MEDIA_BAR_H).max(avail.min.y)));
+        let bar = egui::Rect::from_min_max(egui::pos2(avail.min.x, top.max.y), avail.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| content_ui(ui, pv, wrap, action, &path));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if ui.add_sized([32.0, 26.0], egui::Button::new(egui::RichText::new("▶").size(16.0))).on_hover_text(t("Phát")).clicked() {
+                m.cmds.push(crate::video::VideoCmd::Toggle);
+            }
+            ui.weak(t("Bấm ▶ để phát"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                autoplay_box(ui, m.autoplay, m.cmds);
+            });
+        });
+        ui.allocate_rect(avail, egui::Sense::hover());
+        return None;
     }
     if external {
         let r = ui.available_rect_before_wrap();
@@ -452,6 +474,13 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
         );
         return Some(r);
     }
+    content_ui(ui, pv, wrap, action, &path);
+    None
+}
+
+/// Nội dung xem trước (ảnh, văn bản, thư mục, file nén…)
+fn content_ui(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, action: &mut Option<PreviewAction>, path: &Path) {
+    let path = path.to_path_buf();
     match &pv.content {
         Content::Empty => {}
         Content::Loading => {
@@ -549,7 +578,6 @@ pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bo
             });
         }
     }
-    None
 }
 
 /// Xem trước file nén: tóm tắt, nhận xét có thư mục chung hay không, cây thư mục bên trong
@@ -654,6 +682,15 @@ fn image_view(ui: &mut egui::Ui, zoom: &mut Option<f32>, pan: &mut egui::Vec2, i
     }
 }
 
+const MEDIA_BAR_H: f32 = 34.0;
+
+/// Ô "Tự phát" trên thanh điều khiển (cũng có trong Cài đặt › Chung)
+fn autoplay_box(ui: &mut egui::Ui, autoplay: &mut bool, cmds: &mut Vec<crate::video::VideoCmd>) {
+    if ui.checkbox(autoplay, t("Tự phát")).on_hover_text(t("Tự phát video / nhạc khi chọn file. Tắt: chỉ phát khi bấm ▶")).changed() {
+        cmds.push(crate::video::VideoCmd::Autoplay);
+    }
+}
+
 fn fmt_secs(s: f64) -> String {
     let s = s.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
@@ -663,7 +700,7 @@ fn fmt_secs(s: f64) -> String {
 fn media_ui(ui: &mut egui::Ui, m: MediaUi) -> Option<egui::Rect> {
     use crate::video::VideoCmd;
     let avail = ui.available_rect_before_wrap();
-    let bar_h = 34.0;
+    let bar_h = MEDIA_BAR_H;
     let info = m.info.unwrap_or_default();
     let video_rect = egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, (avail.max.y - bar_h).max(avail.min.y)));
     let has_video = info.has_video != Some(false);
@@ -685,7 +722,7 @@ fn media_ui(ui: &mut egui::Ui, m: MediaUi) -> Option<egui::Rect> {
             m.cmds.push(VideoCmd::Toggle);
         }
         ui.monospace(format!("{} / {}", fmt_secs(info.pos), if info.dur > 0.0 { fmt_secs(info.dur) } else { "--:--".into() }));
-        let rest = ui.available_width() - 130.0;
+        let rest = ui.available_width() - 200.0;
         if rest > 40.0 && info.dur > 0.0 {
             ui.spacing_mut().slider_width = rest;
             let mut pos = info.pos;
@@ -706,6 +743,7 @@ fn media_ui(ui: &mut egui::Ui, m: MediaUi) -> Option<egui::Rect> {
                 m.cmds.push(VideoCmd::Mute(false));
             }
         }
+        autoplay_box(ui, m.autoplay, m.cmds);
     });
     if info.playing {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));

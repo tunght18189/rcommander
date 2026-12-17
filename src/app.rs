@@ -28,6 +28,8 @@ enum Action {
     History(usize, isize),
     Sort { p: usize, key: SortKey },
     SelectTab { p: usize, t: usize },
+    /// kéo thả tab: chuyển tab `from` tới trước vị trí `to` (to = số tab: cuối hàng)
+    MoveTab { p: usize, from: usize, to: usize },
     NewTab(usize),
     CloseTab { p: usize, t: usize },
     CloseOtherTabs { p: usize, t: usize },
@@ -649,6 +651,26 @@ impl App {
                 let keep = tab.current().map(|e| e.name.clone());
                 tab.sort_entries();
                 tab.rebuild_view(keep.as_deref());
+            }
+            Action::MoveTab { p, from, to } => {
+                let panel = &mut self.panels[p];
+                if from < panel.tabs.len() && to <= panel.tabs.len() && to != from && to != from + 1 {
+                    let active = panel.active;
+                    let tab = panel.tabs.remove(from);
+                    let to = if to > from { to - 1 } else { to };
+                    panel.tabs.insert(to, tab);
+                    // giữ nguyên tab đang mở
+                    panel.active = if active == from {
+                        to
+                    } else if from < active && active <= to {
+                        active - 1
+                    } else if to <= active && active < from {
+                        active + 1
+                    } else {
+                        active
+                    };
+                    self.dirty = true;
+                }
             }
             Action::SelectTab { p, t } => {
                 let panel = &mut self.panels[p];
@@ -1959,6 +1981,11 @@ impl App {
         let multiline = self.cfg.tabs_multiline;
         let mut draw_tabs = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+            // kéo thả để đổi thứ tự tab: tab đang kéo lưu trong bộ nhớ egui
+            let drag_id = egui::Id::unique(("tab_drag", p));
+            let mut drag_src: Option<usize> = ui.data(|d| d.get_temp(drag_id)).flatten();
+            let mut drag_end = false;
+            let mut rects: Vec<Rect> = Vec::with_capacity(n_tabs);
             for (t, tab) in panel.tabs.iter_mut().enumerate() {
                 let selected = t == active_tab;
                 let mut text = tab.label();
@@ -1991,7 +2018,20 @@ impl App {
                     Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color)
                 };
                 let r = ui.add(egui::Button::new(rt).fill(fill).stroke(stroke).min_size(Vec2::new(60.0, 20.0)));
-                let r = r.on_hover_text(tab.path.display().to_string());
+                let r = r.interact(Sense::click_and_drag());
+                rects.push(r.rect);
+                if r.drag_started() && n_tabs > 1 {
+                    drag_src = Some(t);
+                }
+                if drag_src == Some(t) {
+                    if r.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    }
+                    if r.drag_stopped() {
+                        drag_end = true;
+                    }
+                }
+                let r = if drag_src.is_some() { r } else { r.on_hover_text(tab.path.display().to_string()) };
                 if r.clicked() {
                     acts.push(Action::SelectTab { p, t });
                 }
@@ -2026,6 +2066,43 @@ impl App {
             if ui.small_button("+").on_hover_text(tr("Tab mới (Ctrl+T)")).clicked() {
                 acts.push(Action::NewTab(p));
             }
+            if let Some(src) = drag_src {
+                // vị trí thả: cạnh trái/phải của tab gần con trỏ nhất (chạy được cả khi tab nhiều dòng)
+                let target = ui.ctx().pointer_latest_pos().and_then(|ptr| {
+                    let area = rects.iter().fold(Rect::NOTHING, |a, r| a.union(*r)).expand(24.0);
+                    if !area.contains(ptr) {
+                        return None; // kéo ra ngoài thanh tab: hủy
+                    }
+                    let (i, r) = rects.iter().enumerate().min_by(|a, b| {
+                        let d = |r: &Rect| r.distance_sq_to_pos(ptr);
+                        d(a.1).total_cmp(&d(b.1))
+                    })?;
+                    Some(if ptr.x < r.center().x { (i, r.left(), *r) } else { (i + 1, r.right(), *r) })
+                });
+                let useful = |idx: usize| idx != src && idx != src + 1;
+                if let Some((idx, x, r)) = target
+                    && useful(idx)
+                {
+                    let layer = egui::LayerId::new(egui::Order::Foreground, drag_id);
+                    let col = vis.selection.bg_fill;
+                    ui.ctx().layer_painter(layer).line_segment([Pos2::new(x - 1.0, r.top() - 2.0), Pos2::new(x - 1.0, r.bottom() + 2.0)], Stroke::new(3.0, col));
+                }
+                if let Some(r) = rects.get(src) {
+                    // tab đang kéo: viền nổi bật
+                    ui.painter().rect_stroke(*r, 3.0, Stroke::new(2.0, vis.selection.bg_fill), egui::StrokeKind::Inside);
+                }
+                if drag_end {
+                    if let Some((idx, _, _)) = target
+                        && useful(idx)
+                    {
+                        acts.push(Action::MoveTab { p, from: src, to: idx });
+                    }
+                    drag_src = None;
+                } else if !ui.input(|i| i.pointer.any_down()) {
+                    drag_src = None;
+                }
+            }
+            ui.data_mut(|d| d.insert_temp(drag_id, drag_src));
         };
         if multiline {
             ui.horizontal_wrapped(|ui| draw_tabs(ui));

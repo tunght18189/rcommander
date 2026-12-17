@@ -42,6 +42,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
   Bật/tắt bằng nút **👁 Xem trước** trên thanh công cụ hoặc **Ctrl+Q**. Cây thư mục bật/tắt bằng nút **🌲 Cây** hoặc **F9**.
 - **Đánh dấu khung đang dùng** (Cài đặt → Chung): vạch màu phía trên (mặc định), vạch màu bên trái, viền quanh khung, hoặc chỉ tô thanh đường dẫn. Chỉnh độ dày (1–10px) và màu ngay ở đó.
 - **Thanh cuộn danh sách file** luôn hiện, hình chữ nhật, dễ thấy đang ở đâu khi lăn chuột. Trong Cài đặt → Chung có thể đổi độ rộng (2–20px), chọn màu riêng, hoặc chỉ hiện khi rê chuột.
+- **Kéo thả tab** để đổi thứ tự: vạch màu chỉ chỗ sẽ thả; kéo ra ngoài thanh tab rồi thả để hủy.
 - **Chế độ 1 khung**: nút **▭ 1 khung** trên thanh công cụ, menu Hiển thị hoặc **Ctrl+F9**. Khi bật, chỉ hiện khung đang dùng và kéo dài từ trên xuống dưới; khung xem trước và cây thư mục giữ nguyên chỗ cũ.
   Phím Tab vẫn chuyển qua lại giữa hai khung, và F5/F6 vẫn sao chép/di chuyển sang khung đang ẩn.
 - **PDF, Word, Excel, PowerPoint, email Outlook…** được xem bằng chính trình xem trước của Windows (giống khung Preview của File Explorer).

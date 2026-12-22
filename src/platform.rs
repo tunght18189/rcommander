@@ -104,18 +104,14 @@ pub fn set_open_files(args: &str, on: bool) -> String {
 pub fn expand_args(args: &str, cur: Option<&Path>, sel: &[PathBuf], dir: &Path) -> String {
     let f = cur.map(|p| p.display().to_string()).unwrap_or_default();
     let s = sel.iter().map(|p| format!("\"{}\"", p.display())).collect::<Vec<_>>().join(" ");
-    args.replace("%f", &f)
-        .replace("%s", &s)
-        .replace("%d", &dir.display().to_string())
+    args.replace("%f", &f).replace("%s", &s).replace("%d", &dir.display().to_string())
 }
 
 pub fn show_in_explorer(p: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer.exe")
-            .raw_arg(format!("/select,\"{}\"", p.display()))
-            .spawn();
+        let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn();
     }
     #[cfg(not(windows))]
     {
@@ -176,11 +172,7 @@ pub fn clipboard_set_files(paths: &[PathBuf], cut: bool) -> bool {
             return false;
         }
         let ptr = GlobalLock(h) as *mut u8;
-        let df = DROPFILES {
-            pFiles: header as u32,
-            fWide: 1,
-            ..Default::default()
-        };
+        let df = DROPFILES { pFiles: header as u32, fWide: 1, ..Default::default() };
         std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, ptr, header);
         std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, ptr.add(header), list.len() * 2);
         GlobalUnlock(h);
@@ -272,10 +264,7 @@ pub fn system_ui_fonts() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         let mono = read(&[&format!("{windir}\\Fonts\\consola.ttf"), &format!("{windir}\\Fonts\\cour.ttf")]);
         (ui, mono)
     } else {
-        let ui = read(&[
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        ]);
+        let ui = read(&["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"]);
         let mono = read(&["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"]);
         (ui, mono)
     }

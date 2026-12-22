@@ -1,9 +1,9 @@
 //! Giao diện chính: cây thư mục | 2 khung file trên/dưới | khung xem trước
 
-use crate::i18n::{t as tr, tf};
 use crate::colorpick;
 use crate::config::{self, Config, OpenWithApp, PALETTE, QuickItem, QuickKind, Rgb};
 use crate::fsutil::{self, Job, JobKind, Overwrite, SizeCache, fmt_size, path_key};
+use crate::i18n::{t as tr, tf};
 use crate::panel::{Panel, SortKey, Tab, normalize};
 use crate::platform;
 use crate::preview::{self, Previewer};
@@ -18,23 +18,61 @@ use std::time::Instant;
 
 enum Action {
     SetActive(usize),
-    Click { p: usize, row: usize, mods: Modifiers },
-    RightClick { p: usize, row: usize },
-    Open { p: usize, row: usize },
-    Navigate { p: usize, path: PathBuf },
-    NavigateNewTab { p: usize, path: PathBuf },
+    Click {
+        p: usize,
+        row: usize,
+        mods: Modifiers,
+    },
+    RightClick {
+        p: usize,
+        row: usize,
+    },
+    Open {
+        p: usize,
+        row: usize,
+    },
+    Navigate {
+        p: usize,
+        path: PathBuf,
+    },
+    NavigateNewTab {
+        p: usize,
+        path: PathBuf,
+    },
     NavigateOther(PathBuf),
     Up(usize),
     History(usize, isize),
-    Sort { p: usize, key: SortKey },
-    SelectTab { p: usize, t: usize },
+    Sort {
+        p: usize,
+        key: SortKey,
+    },
+    SelectTab {
+        p: usize,
+        t: usize,
+    },
     /// kéo thả tab: chuyển tab `from` tới trước vị trí `to` (to = số tab: cuối hàng)
-    MoveTab { p: usize, from: usize, to: usize },
+    MoveTab {
+        p: usize,
+        from: usize,
+        to: usize,
+    },
     NewTab(usize),
-    CloseTab { p: usize, t: usize },
-    CloseOtherTabs { p: usize, t: usize },
-    DuplicateTab { p: usize, t: usize },
-    RenameTab { p: usize, t: usize },
+    CloseTab {
+        p: usize,
+        t: usize,
+    },
+    CloseOtherTabs {
+        p: usize,
+        t: usize,
+    },
+    DuplicateTab {
+        p: usize,
+        t: usize,
+    },
+    RenameTab {
+        p: usize,
+        t: usize,
+    },
     Highlight(Option<Rgb>),
     OpenWith(usize),
     OpenDefault,
@@ -69,13 +107,29 @@ enum Action {
     Exit,
     TogglePreview,
     ToggleTree,
-    StartDrag { p: usize, row: usize },
-    QuickWithFiles { i: usize, files: Vec<PathBuf> },
-    DropCopy { files: Vec<PathBuf>, dest: PathBuf, kind: JobKind },
+    StartDrag {
+        p: usize,
+        row: usize,
+    },
+    QuickWithFiles {
+        i: usize,
+        files: Vec<PathBuf>,
+    },
+    DropCopy {
+        files: Vec<PathBuf>,
+        dest: PathBuf,
+        kind: JobKind,
+    },
     DropOnToolbar(Vec<PathBuf>),
-    NativeMenu { p: usize, keyboard: bool },
+    NativeMenu {
+        p: usize,
+        keyboard: bool,
+    },
     /// menu nền thư mục (chuột phải vào chỗ trống)
-    BackgroundMenu { p: usize, keyboard: bool },
+    BackgroundMenu {
+        p: usize,
+        keyboard: bool,
+    },
     FolderProperties(usize),
     ReopenTab,
     QuickSetMode(usize, bool),
@@ -93,15 +147,40 @@ struct DragState {
 }
 
 enum Dialog {
-    CopyMove { kind: JobKind, sources: Vec<PathBuf>, dest: String, overwrite: Overwrite, from_drop: bool },
+    CopyMove {
+        kind: JobKind,
+        sources: Vec<PathBuf>,
+        dest: String,
+        overwrite: Overwrite,
+        from_drop: bool,
+    },
     /// Kéo thả mà ở đích đã có file trùng tên
-    Conflict { kind: JobKind, sources: Vec<PathBuf>, dest: PathBuf, names: Vec<String> },
-    Mkdir { name: String },
-    Rename { path: PathBuf, name: String },
-    Delete { sources: Vec<PathBuf>, permanent: bool },
+    Conflict {
+        kind: JobKind,
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        names: Vec<String>,
+    },
+    Mkdir {
+        name: String,
+    },
+    Rename {
+        path: PathBuf,
+        name: String,
+    },
+    Delete {
+        sources: Vec<PathBuf>,
+        permanent: bool,
+    },
     /// Không đưa vào Thùng rác được → hỏi xóa vĩnh viễn
-    NotRecycled { items: Vec<(PathBuf, String)> },
-    TabRename { p: usize, t: usize, name: String },
+    NotRecycled {
+        items: Vec<(PathBuf, String)>,
+    },
+    TabRename {
+        p: usize,
+        t: usize,
+        name: String,
+    },
     Message(String),
     Keys,
 }
@@ -362,23 +441,15 @@ impl App {
                     events.push((Key::V, Modifiers::CTRL));
                     false
                 }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                    if is_our_key(*key, *modifiers) {
-                        events.push((*key, *modifiers));
-                        false
-                    } else {
-                        true
-                    }
+                egui::Event::Key { key, pressed: true, modifiers, .. } if is_our_key(*key, *modifiers) => {
+                    events.push((*key, *modifiers));
+                    false
                 }
                 _ => true,
             });
         });
-        let texts: Vec<String> = ctx.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None })
-                .collect()
-        });
+        let texts: Vec<String> =
+            ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect());
         let hidden = self.cfg.show_hidden;
         for (key, m) in events {
             let ctrl = m.ctrl || m.command;
@@ -420,9 +491,7 @@ impl App {
                     tab.filter.pop();
                     tab.rebuild_view(None);
                 }
-                (Key::Backspace, false, false, false) | (Key::PageUp, true, false, false) => {
-                    actions.push(Action::Up(self.active))
-                }
+                (Key::Backspace, false, false, false) | (Key::PageUp, true, false, false) => actions.push(Action::Up(self.active)),
                 (Key::Enter, true, false, false) => {
                     if let Some(e) = tab.current()
                         && !e.is_parent
@@ -561,8 +630,8 @@ impl App {
             let q = self.qsearch.to_lowercase();
             if !q.is_empty() {
                 let tab = self.tab_mut();
-                if let Some(pos) = (0..tab.view.len())
-                    .find(|&r| tab.entry_at(r).map(|e| e.name.to_lowercase().starts_with(&q)).unwrap_or(false))
+                if let Some(pos) =
+                    (0..tab.view.len()).find(|&r| tab.entry_at(r).map(|e| e.name.to_lowercase().starts_with(&q)).unwrap_or(false))
                 {
                     tab.set_cursor(pos);
                 }
@@ -797,7 +866,7 @@ impl App {
                         files.into_iter().partition(|f| f.parent().is_some_and(|pp| path_key(pp) == path_key(&dest)));
                     if !same.is_empty() && kind == JobKind::Copy {
                         self.release_preview();
-                    self.jobs.push(fsutil::spawn_job(kind, same, dest.clone(), Overwrite::RenameNew, ctx.clone()));
+                        self.jobs.push(fsutil::spawn_job(kind, same, dest.clone(), Overwrite::RenameNew, ctx.clone()));
                     }
                     if !other.is_empty() {
                         self.apply(Action::DropCopy { files: other, dest, kind }, ctx);
@@ -888,7 +957,11 @@ impl App {
                         let tab = self.tab();
                         let files: Vec<PathBuf> = tab.targets().into_iter().filter(|p| !p.is_dir()).collect();
                         let dir = tab.path.clone();
-                        let args = if platform::opens_files(&q.args) && !files.is_empty() { q.args.clone() } else { platform::strip_file_args(&q.args) };
+                        let args = if platform::opens_files(&q.args) && !files.is_empty() {
+                            q.args.clone()
+                        } else {
+                            platform::strip_file_args(&q.args)
+                        };
                         self.launch_with(&q.path, &args, files.first().map(|p| p.as_path()), &files, &dir);
                     }
                 }
@@ -1083,7 +1156,11 @@ impl App {
                 let Some(q) = self.cfg.quick_items.get(i).cloned() else { return };
                 match q.kind {
                     QuickKind::App => {
-                        let args = if q.args.contains("%s") || q.args.contains("%f") { q.args.clone() } else { format!("{} %s", q.args).trim().to_string() };
+                        let args = if q.args.contains("%s") || q.args.contains("%f") {
+                            q.args.clone()
+                        } else {
+                            format!("{} %s", q.args).trim().to_string()
+                        };
                         let dir = self.tab().path.clone();
                         self.launch_with(&q.path, &args, files.first().map(|p| p.as_path()), &files, &dir);
                     }
@@ -1184,11 +1261,7 @@ impl App {
                     }
                     winshell::MenuOutcome::Cancelled => {}
                     winshell::MenuOutcome::Failed => {
-                        let pos = if keyboard {
-                            Some(self.cursor_rects[p].left_bottom())
-                        } else {
-                            ctx.pointer_latest_pos()
-                        };
+                        let pos = if keyboard { Some(self.cursor_rects[p].left_bottom()) } else { ctx.pointer_latest_pos() };
                         self.fallback_menu = pos.map(|pos| (p, pos));
                     }
                 }
@@ -1332,7 +1405,10 @@ impl App {
                     acts.push(Action::CloseTab { p, t });
                 }
                 if ui
-                    .add_enabled(!self.cfg.closed_tabs.is_empty(), egui::Button::new(tr("Mở lại tab vừa đóng")).shortcut_text("Ctrl+Shift+T"))
+                    .add_enabled(
+                        !self.cfg.closed_tabs.is_empty(),
+                        egui::Button::new(tr("Mở lại tab vừa đóng")).shortcut_text("Ctrl+Shift+T"),
+                    )
                     .clicked()
                 {
                     acts.push(Action::ReopenTab);
@@ -1682,7 +1758,11 @@ impl App {
                 let (key, rest) = label.split_once(' ').unwrap_or((label, ""));
                 let mut job = egui::text::LayoutJob::default();
                 job.append(key, 0.0, egui::TextFormat { font_id: font.clone(), color: vis.strong_text_color(), ..Default::default() });
-                job.append(&format!(" {rest}"), 0.0, egui::TextFormat { font_id: font.clone(), color: vis.text_color(), ..Default::default() });
+                job.append(
+                    &format!(" {rest}"),
+                    0.0,
+                    egui::TextFormat { font_id: font.clone(), color: vis.text_color(), ..Default::default() },
+                );
                 let galley = ui.fonts_mut(|fo| fo.layout_job(job));
                 let pos = r.center() - galley.size() / 2.0;
                 ui.painter().with_clip_rect(r).galley(pos, galley, vis.text_color());
@@ -1757,11 +1837,8 @@ impl App {
         let arrow_rect = Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0));
         let col = if is_cur { c32(th.cursor_text) } else { vis.text_color() };
         paint_triangle(ui.painter(), arrow_rect, expanded, col);
-        let tex = if self.cfg.show_icons {
-            if depth == 0 { self.icons.get_path(path) } else { self.icons.get(path, true, "") }
-        } else {
-            None
-        };
+        let tex =
+            if self.cfg.show_icons { if depth == 0 { self.icons.get_path(path) } else { self.icons.get(path, true, "") } } else { None };
         match tex {
             Some(id) => {
                 let ir = Rect::from_center_size(Pos2::new(x0 + 18.0, rect.center().y), Vec2::splat(16.0));
@@ -2085,7 +2162,9 @@ impl App {
                 {
                     let layer = egui::LayerId::new(egui::Order::Foreground, drag_id);
                     let col = vis.selection.bg_fill;
-                    ui.ctx().layer_painter(layer).line_segment([Pos2::new(x - 1.0, r.top() - 2.0), Pos2::new(x - 1.0, r.bottom() + 2.0)], Stroke::new(3.0, col));
+                    ui.ctx()
+                        .layer_painter(layer)
+                        .line_segment([Pos2::new(x - 1.0, r.top() - 2.0), Pos2::new(x - 1.0, r.bottom() + 2.0)], Stroke::new(3.0, col));
                 }
                 if let Some(r) = rects.get(src) {
                     // tab đang kéo: viền nổi bật
@@ -2153,7 +2232,8 @@ impl App {
                     let segs: Vec<(String, PathBuf)> = breadcrumb_segments(&tab.path);
                     // bỏ bớt các đoạn đầu nếu quá dài
                     let sep_w = 18.0;
-                    let width = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x) + 8.0 + sep_w;
+                    let width =
+                        |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x) + 8.0 + sep_w;
                     let avail = ui.available_width() - 30.0;
                     let mut total: f32 = segs.iter().map(|(n, _)| width(n)).sum();
                     let mut start = 0;
@@ -2310,18 +2390,19 @@ impl App {
         let status_h = row_h + 10.0;
         let list_h = (ui.available_height() - status_h).max(row_h);
         let n = tab.view.len();
-        let mut sa = egui::ScrollArea::vertical()
-            .id_salt(("list", p))
-            .auto_shrink([false, false])
-            .max_height(list_h)
-            .min_scrolled_height(list_h);
+        let mut sa =
+            egui::ScrollArea::vertical().id_salt(("list", p)).auto_shrink([false, false]).max_height(list_h).min_scrolled_height(list_h);
         if let Some(y) = tab.pending_scroll.take() {
             sa = sa.vertical_scroll_offset(y.max(0.0));
         }
         let sizes = self.sizes.lock().unwrap();
         let cfg = &self.cfg;
         let lvl = if is_active { 1.0 } else { th.inactive_brightness };
-        ui.painter().rect_filled(Rect::from_min_size(ui.cursor().min, Vec2::new(full_w + sb_w, list_h)), 0.0, c32(crate::themeui::dim(th.list_bg, lvl)));
+        ui.painter().rect_filled(
+            Rect::from_min_size(ui.cursor().min, Vec2::new(full_w + sb_w, list_h)),
+            0.0,
+            c32(crate::themeui::dim(th.list_bg, lvl)),
+        );
         let icons = &mut self.icons;
         let show_icons = cfg.show_icons;
         let drag_pos = if self.drag.is_some() { ui.ctx().pointer_latest_pos() } else { None };
@@ -2355,9 +2436,7 @@ impl App {
                     let Some(e) = tab_ref.entry_at(row) else { continue };
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(full_w, row_h), Sense::click_and_drag());
                     let painter = ui.painter();
-                    let drop_here = e.is_dir
-                        && drag_pos.is_some_and(|dp| r.contains(dp))
-                        && !drag_keys.contains(&path_key(&e.path));
+                    let drop_here = e.is_dir && drag_pos.is_some_and(|dp| r.contains(dp)) && !drag_keys.contains(&path_key(&e.path));
                     if drop_here {
                         drop_row = Some(e.path.clone());
                     }
@@ -2386,7 +2465,12 @@ impl App {
                     if let Some(f) = look.frame {
                         painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, f), egui::StrokeKind::Inside);
                     } else if !is_cur && resp.hovered() {
-                        painter.rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.0, vis.widgets.hovered.bg_stroke.color), egui::StrokeKind::Inside);
+                        painter.rect_stroke(
+                            r.shrink(0.5),
+                            0.0,
+                            Stroke::new(1.0, vis.widgets.hovered.bg_stroke.color),
+                            egui::StrokeKind::Inside,
+                        );
                     }
                     let col = look.text;
                     let font = if selected { egui::FontId::new(font.size, font.family.clone()) } else { font.clone() };
@@ -2398,7 +2482,13 @@ impl App {
                     if let Some(id) = tex {
                         painter.image(id, icon_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     } else if e.is_parent {
-                        painter.text(Pos2::new(x + 7.0, cy), egui::Align2::CENTER_CENTER, "⬆", font.clone(), Color32::from_rgb(40, 160, 60));
+                        painter.text(
+                            Pos2::new(x + 7.0, cy),
+                            egui::Align2::CENTER_CENTER,
+                            "⬆",
+                            font.clone(),
+                            Color32::from_rgb(40, 160, 60),
+                        );
                     } else if e.is_dir {
                         paint_folder(painter, Pos2::new(x + 7.0, cy), false);
                     } else {
@@ -2416,7 +2506,13 @@ impl App {
                     painter.with_clip_rect(name_rect).text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, name.clone(), font.clone(), col);
                     if selected {
                         // chữ đậm giả cho mục được chọn
-                        painter.with_clip_rect(name_rect).text(Pos2::new(x + 0.6, cy), egui::Align2::LEFT_CENTER, name.clone(), font.clone(), col);
+                        painter.with_clip_rect(name_rect).text(
+                            Pos2::new(x + 0.6, cy),
+                            egui::Align2::LEFT_CENTER,
+                            name.clone(),
+                            font.clone(),
+                            col,
+                        );
                     }
                     let mut cx = r.min.x + name_w;
                     let ext_rect = Rect::from_min_size(Pos2::new(cx, r.min.y), Vec2::new(ext_w, row_h));
@@ -2434,9 +2530,13 @@ impl App {
                     };
                     painter.text(Pos2::new(cx + size_w - 8.0, cy), egui::Align2::RIGHT_CENTER, size_txt, font.clone(), col);
                     cx += size_w;
-                    painter
-                        .with_clip_rect(Rect::from_min_max(Pos2::new(cx, r.min.y), Pos2::new(r.max.x, r.max.y)))
-                        .text(Pos2::new(cx + 6.0, cy), egui::Align2::LEFT_CENTER, fsutil::fmt_time(e.modified), font.clone(), col);
+                    painter.with_clip_rect(Rect::from_min_max(Pos2::new(cx, r.min.y), Pos2::new(r.max.x, r.max.y))).text(
+                        Pos2::new(cx + 6.0, cy),
+                        egui::Align2::LEFT_CENTER,
+                        fsutil::fmt_time(e.modified),
+                        font.clone(),
+                        col,
+                    );
 
                     if drop_here {
                         painter.rect_stroke(r.shrink(1.0), 2.0, Stroke::new(2.0, Color32::from_rgb(40, 160, 60)), egui::StrokeKind::Inside);
@@ -2526,41 +2626,36 @@ impl App {
         }
 
         // --- Dòng trạng thái của khung
-        let (files, dirs, total): (usize, usize, u64) = tab.entries.iter().filter(|e| !e.is_parent).fold((0, 0, 0), |a, e| {
-            if e.is_dir { (a.0, a.1 + 1, a.2) } else { (a.0 + 1, a.1, a.2 + e.size) }
-        });
-        let (sel_n, sel_size): (usize, u64) = tab
+        let (files, dirs, total): (usize, usize, u64) = tab
             .entries
             .iter()
-            .filter(|e| tab.selected.contains(&path_key(&e.path)))
-            .fold((0, 0), |a, e| (a.0 + 1, a.1 + e.size));
+            .filter(|e| !e.is_parent)
+            .fold((0, 0, 0), |a, e| if e.is_dir { (a.0, a.1 + 1, a.2) } else { (a.0 + 1, a.1, a.2 + e.size) });
+        let (sel_n, sel_size): (usize, u64) =
+            tab.entries.iter().filter(|e| tab.selected.contains(&path_key(&e.path))).fold((0, 0), |a, e| (a.0 + 1, a.1 + e.size));
         let shown = tab.view.iter().filter(|&&i| !tab.entries[i].is_parent).count();
         let mut filter_changed = false;
         let mut filter_clear = false;
         ui.horizontal(|ui| {
             // ô lọc: chỉ hiện khi đang lọc (gõ chữ trong danh sách) hoặc Ctrl+F
             if !tab.filter.is_empty() || tab.filter_open {
-                egui::Frame::NONE
-                    .fill(c32(th.cursor_bg))
-                    .corner_radius(3.0)
-                    .inner_margin(egui::Margin::symmetric(4, 0))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(format!("🔎 {}", tr("Lọc:"))).color(c32(th.cursor_text)));
-                        let r = ui.add(egui::TextEdit::singleline(&mut tab.filter).desired_width(160.0).hint_text("*.pdf"));
-                        if tab.filter_open && tab.filter.is_empty() && !r.has_focus() {
-                            r.request_focus();
-                            tab.filter_open = false;
-                        }
-                        if r.changed() {
-                            filter_changed = true;
-                        }
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                            filter_clear = true;
-                        }
-                        if ui.small_button("✖").on_hover_text(tr("Bỏ lọc (Esc)")).clicked() {
-                            filter_clear = true;
-                        }
-                    });
+                egui::Frame::NONE.fill(c32(th.cursor_bg)).corner_radius(3.0).inner_margin(egui::Margin::symmetric(4, 0)).show(ui, |ui| {
+                    ui.label(RichText::new(format!("🔎 {}", tr("Lọc:"))).color(c32(th.cursor_text)));
+                    let r = ui.add(egui::TextEdit::singleline(&mut tab.filter).desired_width(160.0).hint_text("*.pdf"));
+                    if tab.filter_open && tab.filter.is_empty() && !r.has_focus() {
+                        r.request_focus();
+                        tab.filter_open = false;
+                    }
+                    if r.changed() {
+                        filter_changed = true;
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                        filter_clear = true;
+                    }
+                    if ui.small_button("✖").on_hover_text(tr("Bỏ lọc (Esc)")).clicked() {
+                        filter_clear = true;
+                    }
+                });
                 ui.weak(tf("{} / {} mục khớp", &[&shown, &(files + dirs)]));
                 ui.separator();
             }
@@ -2569,12 +2664,18 @@ impl App {
                     ui.spinner();
                     ui.weak(tf("Đang tìm \"{}\"… {} kết quả", &[q, &(files + dirs)]));
                 } else {
-                    ui.weak(tf("Tìm thấy {} kết quả cho \"{}\" • Ctrl+Enter: tới thư mục chứa file • Backspace: thoát", &[&(files + dirs), q]));
+                    ui.weak(tf(
+                        "Tìm thấy {} kết quả cho \"{}\" • Ctrl+Enter: tới thư mục chứa file • Backspace: thoát",
+                        &[&(files + dirs), q],
+                    ));
                 }
             } else if let Some(err) = &tab.error {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), tf("Lỗi: {}", &[&err]));
             } else {
-                ui.weak(tf("Đã chọn {} / {} mục ({} / {}) • {} thư mục, {} file", &[&sel_n, &(files + dirs), &fmt_size(sel_size), &fmt_size(total), &dirs, &files]));
+                ui.weak(tf(
+                    "Đã chọn {} / {} mục ({} / {}) • {} thư mục, {} file",
+                    &[&sel_n, &(files + dirs), &fmt_size(sel_size), &fmt_size(total), &dirs, &files],
+                ));
             }
         });
         if filter_clear {
@@ -2860,12 +2961,9 @@ impl App {
         }
         let mut open = true;
         let mut changed = false;
-        egui::Window::new(tr("Cài đặt"))
-            .open(&mut open)
-            .default_size([1080.0, 780.0])
-            .min_size([520.0, 300.0])
-            .resizable(true)
-            .show(ctx, |ui| {
+        egui::Window::new(tr("Cài đặt")).open(&mut open).default_size([1080.0, 780.0]).min_size([520.0, 300.0]).resizable(true).show(
+            ctx,
+            |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::General, tr("Chung"));
                     ui.selectable_value(&mut self.settings_tab, SettingsTab::Quick, tr("Thanh truy cập nhanh"));
@@ -2880,14 +2978,21 @@ impl App {
                         changed |= ui.checkbox(&mut self.cfg.show_hidden, tr("Hiện file ẩn / hệ thống")).changed();
                         changed |= ui.checkbox(&mut self.cfg.confirm_delete, tr("Hỏi lại trước khi xóa")).changed();
                         changed |= ui
-                            .checkbox(&mut self.cfg.confirm_drop, tr("Hỏi xác nhận khi sao chép / di chuyển: F5, F6, dán, kéo thả (tắt: chỉ hỏi khi có file trùng)"))
+                            .checkbox(
+                                &mut self.cfg.confirm_drop,
+                                tr("Hỏi xác nhận khi sao chép / di chuyển: F5, F6, dán, kéo thả (tắt: chỉ hỏi khi có file trùng)"),
+                            )
                             .changed();
                         changed |= ui.checkbox(&mut self.cfg.show_preview, tr("Khung xem trước  (Ctrl+Q)")).changed();
                         changed |= ui
-                            .checkbox(&mut self.cfg.shell_preview, tr("Dùng trình xem trước của Windows cho PDF, Word, Excel… (giống Explorer)"))
+                            .checkbox(
+                                &mut self.cfg.shell_preview,
+                                tr("Dùng trình xem trước của Windows cho PDF, Word, Excel… (giống Explorer)"),
+                            )
                             .changed();
                         ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut self.cfg.media_preview, tr("Phát video / nhạc ngay trong khung xem trước")).changed();
+                            changed |=
+                                ui.checkbox(&mut self.cfg.media_preview, tr("Phát video / nhạc ngay trong khung xem trước")).changed();
                             ui.add_enabled_ui(self.cfg.media_preview, |ui| {
                                 changed |= ui.checkbox(&mut self.cfg.media_autoplay, tr("Tự phát khi chọn file")).changed();
                             });
@@ -2907,16 +3012,20 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(tr("Bấm vào chỗ trống trong danh sách:"));
                             let names = [tr("Không làm gì"), tr("Bấm đúp: lên thư mục cha"), tr("Bấm một lần: lên thư mục cha")];
-                            egui::ComboBox::from_id_salt("empty_click")
-                                .selected_text(names[self.cfg.empty_click.min(2) as usize])
-                                .show_ui(ui, |ui| {
+                            egui::ComboBox::from_id_salt("empty_click").selected_text(names[self.cfg.empty_click.min(2) as usize]).show_ui(
+                                ui,
+                                |ui| {
                                     for (k, n) in names.iter().enumerate() {
                                         changed |= ui.selectable_value(&mut self.cfg.empty_click, k as u8, *n).changed();
                                     }
-                                });
+                                },
+                            );
                         });
                         changed |= ui
-                            .checkbox(&mut self.cfg.native_menu, tr("Chuột phải hiện menu của Windows (Shift+chuột phải: thêm lệnh mở rộng)"))
+                            .checkbox(
+                                &mut self.cfg.native_menu,
+                                tr("Chuột phải hiện menu của Windows (Shift+chuột phải: thêm lệnh mở rộng)"),
+                            )
                             .changed();
                         changed |= ui.checkbox(&mut self.cfg.tree_follow, tr("Cây thư mục tự theo thư mục hiện tại")).changed();
                         if ui.checkbox(&mut self.cfg.dark_mode, tr("Giao diện tối")).changed() {
@@ -2937,15 +3046,21 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.label(tr("Đánh dấu khung đang dùng:"));
-                            let names = [tr("Viền quanh khung"), tr("Vạch màu phía trên"), tr("Vạch màu bên trái"), tr("Chỉ tô thanh đường dẫn")];
-                            egui::ComboBox::from_id_salt("active_mark").selected_text(names[self.cfg.active_mark.min(3) as usize]).show_ui(ui, |ui| {
-                                for (i, n) in names.iter().enumerate() {
-                                    changed |= ui.selectable_value(&mut self.cfg.active_mark, i as u8, *n).changed();
-                                }
-                            });
+                            let names =
+                                [tr("Viền quanh khung"), tr("Vạch màu phía trên"), tr("Vạch màu bên trái"), tr("Chỉ tô thanh đường dẫn")];
+                            egui::ComboBox::from_id_salt("active_mark").selected_text(names[self.cfg.active_mark.min(3) as usize]).show_ui(
+                                ui,
+                                |ui| {
+                                    for (i, n) in names.iter().enumerate() {
+                                        changed |= ui.selectable_value(&mut self.cfg.active_mark, i as u8, *n).changed();
+                                    }
+                                },
+                            );
                             if matches!(self.cfg.active_mark, 1 | 2) {
                                 ui.label(tr("Độ dày:"));
-                                changed |= ui.add(egui::Slider::new(&mut self.cfg.active_mark_size, 1.0..=10.0).step_by(1.0).suffix(" px")).changed();
+                                changed |= ui
+                                    .add(egui::Slider::new(&mut self.cfg.active_mark_size, 1.0..=10.0).step_by(1.0).suffix(" px"))
+                                    .changed();
                             }
                             if self.cfg.active_mark != 3 {
                                 ui.label(tr("Màu:"));
@@ -2959,9 +3074,15 @@ impl App {
                             }
                         });
                         ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut self.cfg.solid_scrollbar, tr("Thanh cuộn danh sách file luôn hiện (tắt: chỉ hiện khi rê chuột)")).changed();
+                            changed |= ui
+                                .checkbox(
+                                    &mut self.cfg.solid_scrollbar,
+                                    tr("Thanh cuộn danh sách file luôn hiện (tắt: chỉ hiện khi rê chuột)"),
+                                )
+                                .changed();
                             ui.label(tr("Độ rộng:"));
-                            changed |= ui.add(egui::Slider::new(&mut self.cfg.scrollbar_width, 2.0..=20.0).step_by(1.0).suffix(" px")).changed();
+                            changed |=
+                                ui.add(egui::Slider::new(&mut self.cfg.scrollbar_width, 2.0..=20.0).step_by(1.0).suffix(" px")).changed();
                             let mut own = self.cfg.scrollbar_color.is_some();
                             if ui.checkbox(&mut own, tr("Màu riêng:")).changed() {
                                 self.cfg.scrollbar_color = own.then_some([0, 120, 215]);
@@ -2969,7 +3090,8 @@ impl App {
                             }
                             if let Some(c) = self.cfg.scrollbar_color.as_mut() {
                                 let hwnd = self.hwnd;
-                                let mut cx = colorpick::Ctx { recent: &mut self.cfg.recent_colors, custom: &mut self.cfg.custom_colors, hwnd };
+                                let mut cx =
+                                    colorpick::Ctx { recent: &mut self.cfg.recent_colors, custom: &mut self.cfg.custom_colors, hwnd };
                                 changed |= colorpick::field(ui, c, Some([0, 120, 215]), &mut cx);
                             }
                         });
@@ -3155,7 +3277,8 @@ impl App {
                         }
                     }
                 });
-            });
+            },
+        );
         if changed {
             self.dirty = true;
         }
@@ -3249,7 +3372,8 @@ impl App {
             add(&mut table, tr("Mở CMD tại đây").into(), Action::OpenCmd),
         ];
         let mut sort = Vec::new();
-        for (name, key) in [("Tên", SortKey::Name), ("Đuôi", SortKey::Ext), ("Kích thước", SortKey::Size), ("Ngày sửa", SortKey::Date)] {
+        for (name, key) in [("Tên", SortKey::Name), ("Đuôi", SortKey::Ext), ("Kích thước", SortKey::Size), ("Ngày sửa", SortKey::Date)]
+        {
             sort.push(add(&mut table, tr(name).into(), Action::Sort { p, key }));
         }
         out.push(M::Sub { text: tr("Sắp xếp theo").into(), items: sort });
@@ -3264,13 +3388,11 @@ impl App {
         let Some((p, pos)) = self.fallback_bg else { return };
         let before = acts.len();
         let cfg = &self.cfg;
-        let r = egui::Area::new(egui::Id::unique("fallback-bg"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| background_menu(ui, p, cfg, acts));
-            });
-        let clicked_outside = ctx.input(|i| i.pointer.any_pressed()) && !r.response.rect.contains(ctx.pointer_latest_pos().unwrap_or_default());
+        let r = egui::Area::new(egui::Id::unique("fallback-bg")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| background_menu(ui, p, cfg, acts));
+        });
+        let clicked_outside =
+            ctx.input(|i| i.pointer.any_pressed()) && !r.response.rect.contains(ctx.pointer_latest_pos().unwrap_or_default());
         if acts.len() > before || clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.fallback_bg = None;
         }
@@ -3284,15 +3406,13 @@ impl App {
             return;
         };
         let before = acts.len();
-        let r = egui::Area::new(egui::Id::unique("fallback-menu"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    file_context_menu(ui, p, &e, &self.cfg, acts);
-                });
+        let r = egui::Area::new(egui::Id::unique("fallback-menu")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                file_context_menu(ui, p, &e, &self.cfg, acts);
             });
-        let clicked_outside = ctx.input(|i| i.pointer.any_pressed()) && !r.response.rect.contains(ctx.pointer_latest_pos().unwrap_or_default());
+        });
+        let clicked_outside =
+            ctx.input(|i| i.pointer.any_pressed()) && !r.response.rect.contains(ctx.pointer_latest_pos().unwrap_or_default());
         if acts.len() > before || clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.fallback_menu = None;
         }
@@ -3639,8 +3759,8 @@ impl eframe::App for App {
         // tiêu đề cửa sổ / taskbar = chỉ tên thư mục (tab) đang mở, giống Explorer
         let title = {
             let label = self.tab().label();
-            let label = if label.trim().is_empty() { self.tab().path.display().to_string() } else { label };
-            label
+
+            if label.trim().is_empty() { self.tab().path.display().to_string() } else { label }
         };
         if title != self.win_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -3731,8 +3851,8 @@ fn is_our_key(k: Key, m: Modifiers) -> bool {
     use Key::*;
     let ctrl = m.ctrl || m.command;
     match k {
-        ArrowUp | ArrowDown | PageUp | PageDown | Home | End | Enter | Backspace | Tab | Insert | Space | F2 | F3
-        | F4 | F5 | F6 | F7 | F8 | Delete | Escape => true,
+        ArrowUp | ArrowDown | PageUp | PageDown | Home | End | Enter | Backspace | Tab | Insert | Space | F2 | F3 | F4 | F5 | F6 | F7
+        | F8 | Delete | Escape => true,
         ArrowLeft | ArrowRight => m.alt,
         A | I | T | W | R | H | U | F | D | O | Q | Equals | C | X | V | L | Backslash => ctrl,
         F9 => true,
@@ -3755,7 +3875,11 @@ fn language_picker(ui: &mut egui::Ui, lang: &mut String) -> bool {
 
 fn pick_program() -> Option<PathBuf> {
     let d = rfd::FileDialog::new().set_title(tr("Chọn chương trình"));
-    let d = if cfg!(windows) { d.add_filter(tr("Chương trình"), &["exe", "bat", "cmd", "com", "lnk"]).add_filter(tr("Tất cả"), &["*"]) } else { d };
+    let d = if cfg!(windows) {
+        d.add_filter(tr("Chương trình"), &["exe", "bat", "cmd", "com", "lnk"]).add_filter(tr("Tất cả"), &["*"])
+    } else {
+        d
+    };
     d.pick_file()
 }
 
@@ -4093,8 +4217,8 @@ fn apply_style(ctx: &egui::Context, cfg: &Config) {
 
 /// Emoji gợi ý làm icon cho nút trên thanh công cụ
 const ICON_EMOJIS: &[&str] = &[
-    "📁", "📂", "🗂", "💼", "🏠", "⭐", "❤", "📌", "📄", "📝", "📊", "📈", "🧾", "📑", "📦", "🗜", "🖼", "🎵", "🎬", "💻", "🖥", "⚙", "🔧", "🛠",
-    "🌐", "✉", "💬", "📞", "📅", "🔒", "☁", "🖨", "🧮", "🚀", "✅", "🔴", "🟢", "🔵", "🟡", "🟣",
+    "📁", "📂", "🗂", "💼", "🏠", "⭐", "❤", "📌", "📄", "📝", "📊", "📈", "🧾", "📑", "📦", "🗜", "🖼", "🎵", "🎬", "💻", "🖥", "⚙", "🔧",
+    "🛠", "🌐", "✉", "💬", "📞", "📅", "🔒", "☁", "🖨", "🧮", "🚀", "✅", "🔴", "🟢", "🔵", "🟡", "🟣",
 ];
 
 /// Icon là emoji/ký tự ngắn (không phải đường dẫn file)
@@ -4111,7 +4235,12 @@ fn pick_icon_file() -> Option<PathBuf> {
 }
 
 /// Nạp icon tùy chọn: ảnh (.ico, .png…) đọc trực tiếp, chương trình (.exe, .dll, .lnk) lấy icon của Windows
-fn custom_icon(cache: &mut HashMap<String, Option<egui::TextureHandle>>, icons: &mut IconCache, ctx: &egui::Context, spec: &str) -> Option<egui::TextureId> {
+fn custom_icon(
+    cache: &mut HashMap<String, Option<egui::TextureHandle>>,
+    icons: &mut IconCache,
+    ctx: &egui::Context,
+    spec: &str,
+) -> Option<egui::TextureId> {
     let path = PathBuf::from(spec.trim_matches('"'));
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if matches!(ext.as_str(), "exe" | "dll" | "lnk" | "cpl" | "scr") {
@@ -4250,7 +4379,8 @@ fn background_menu(ui: &mut egui::Ui, p: usize, _cfg: &Config, acts: &mut Vec<Ac
         ui.close();
     }
     ui.menu_button(tr("Sắp xếp theo"), |ui| {
-        for (name, key) in [("Tên", SortKey::Name), ("Đuôi", SortKey::Ext), ("Kích thước", SortKey::Size), ("Ngày sửa", SortKey::Date)] {
+        for (name, key) in [("Tên", SortKey::Name), ("Đuôi", SortKey::Ext), ("Kích thước", SortKey::Size), ("Ngày sửa", SortKey::Date)]
+        {
             if ui.button(tr(name)).clicked() {
                 acts.push(Action::Sort { p, key });
                 ui.close();

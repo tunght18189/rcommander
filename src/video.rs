@@ -2,9 +2,8 @@
 //! Windows: dùng Media Foundation (MFPlay) có sẵn trong Windows, vẽ video vào một cửa sổ con
 //! đặt đúng vị trí khung xem trước; các nút điều khiển do egui vẽ bên dưới.
 
-pub const VIDEO_EXT: &[&str] = &[
-    "mp4", "m4v", "mov", "wmv", "asf", "avi", "mkv", "webm", "3gp", "3g2", "mpg", "mpeg", "ts", "m2ts", "mts", "flv",
-];
+pub const VIDEO_EXT: &[&str] =
+    &["mp4", "m4v", "mov", "wmv", "asf", "avi", "mkv", "webm", "3gp", "3g2", "mpg", "mpeg", "ts", "m2ts", "mts", "flv"];
 pub const AUDIO_EXT: &[&str] = &["mp3", "wav", "wma", "m4a", "aac", "flac", "opus"];
 
 pub fn is_media(ext: &str) -> bool {
@@ -133,7 +132,16 @@ mod imp {
 
     impl VideoPlayer {
         pub fn new() -> Self {
-            Self { player: None, path: None, win: None, rect: RECT::default(), shown: false, pending: None, failed: None, opened: Instant::now() }
+            Self {
+                player: None,
+                path: None,
+                win: None,
+                rect: RECT::default(),
+                shown: false,
+                pending: None,
+                failed: None,
+                opened: Instant::now(),
+            }
         }
 
         pub fn supported() -> bool {
@@ -200,7 +208,15 @@ mod imp {
         /// Gọi mỗi khung hình. `want`: file cần phát (None = không phát).
         /// `rect`: vùng video (pixel vật lý); None = ẩn khung video nhưng vẫn phát (nhạc, đang mở hộp thoại).
         /// Trả về true nếu cần vẽ lại sớm.
-        pub fn update(&mut self, main: Option<HWND>, want: Option<&Path>, rect: Option<RECT>, autoplay: bool, muted: bool, volume: f32) -> bool {
+        pub fn update(
+            &mut self,
+            main: Option<HWND>,
+            want: Option<&Path>,
+            rect: Option<RECT>,
+            autoplay: bool,
+            muted: bool,
+            volume: f32,
+        ) -> bool {
             let Some(main) = main else { return false };
             let Some(want) = want else {
                 if self.player.is_some() || self.shown {
@@ -237,7 +253,9 @@ mod imp {
                 };
                 let url = HSTRING::from(want.as_os_str());
                 let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
-                let hr = unsafe { create(windows::core::PCWSTR(url.as_ptr()), BOOL::from(autoplay), MFP_OPTION_NONE, std::ptr::null_mut(), win, &mut raw) };
+                let hr = unsafe {
+                    create(windows::core::PCWSTR(url.as_ptr()), BOOL::from(autoplay), MFP_OPTION_NONE, std::ptr::null_mut(), win, &mut raw)
+                };
                 let out = (hr.is_ok() && !raw.is_null()).then(|| unsafe { IMFPMediaPlayer::from_raw(raw) });
                 match (hr.ok(), out) {
                     (Ok(()), Some(p)) => unsafe {
@@ -295,7 +313,9 @@ mod imp {
             let p = self.player.as_ref()?;
             unsafe {
                 let playing = p.GetState().is_ok_and(|s| s == MFP_MEDIAPLAYER_STATE_PLAYING);
-                let secs = |v: windows::core::Result<PROPVARIANT>| v.ok().and_then(|v| i64::try_from(&v).ok()).map(|t| t as f64 / 1e7).unwrap_or(0.0);
+                let secs = |v: windows::core::Result<PROPVARIANT>| {
+                    v.ok().and_then(|v| i64::try_from(&v).ok()).map(|t| t as f64 / 1e7).unwrap_or(0.0)
+                };
                 let pos = secs(p.GetPosition(&MFP_POSITIONTYPE_100NS));
                 let dur = secs(p.GetDuration(&MFP_POSITIONTYPE_100NS));
                 let has_video = p.GetMediaItem().ok().map(|it| {

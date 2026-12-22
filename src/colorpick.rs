@@ -70,83 +70,81 @@ pub fn field(ui: &mut egui::Ui, c: &mut Rgb, def: Option<Rgb>, cx: &mut Ctx) -> 
     let before = *c;
     let resp = swatch(ui, *c, Vec2::new(40.0, 18.0), false);
     let id = resp.id;
-    egui::Popup::from_toggle_button_response(&resp)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(250.0);
-            ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
-            ui.label(t("Màu cơ bản"));
-            egui::Grid::new(id.with("basic")).spacing([3.0, 3.0]).show(ui, |ui| {
-                for (i, v) in BASIC.iter().enumerate() {
-                    let col = rgb(*v);
+    egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.set_min_width(250.0);
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        ui.label(t("Màu cơ bản"));
+        egui::Grid::new(id.with("basic")).spacing([3.0, 3.0]).show(ui, |ui| {
+            for (i, v) in BASIC.iter().enumerate() {
+                let col = rgb(*v);
+                if swatch(ui, col, Vec2::splat(20.0), col == *c).clicked() {
+                    *c = col;
+                    cx.remember(col);
+                }
+                if i % 8 == 7 {
+                    ui.end_row();
+                }
+            }
+        });
+        if !cx.recent.is_empty() {
+            ui.label(t("Màu gần đây"));
+            ui.horizontal_wrapped(|ui| {
+                let rec = cx.recent.clone();
+                for col in rec {
                     if swatch(ui, col, Vec2::splat(20.0), col == *c).clicked() {
                         *c = col;
-                        cx.remember(col);
-                    }
-                    if i % 8 == 7 {
-                        ui.end_row();
                     }
                 }
             });
-            if !cx.recent.is_empty() {
-                ui.label(t("Màu gần đây"));
-                ui.horizontal_wrapped(|ui| {
-                    let rec = cx.recent.clone();
-                    for col in rec {
-                        if swatch(ui, col, Vec2::splat(20.0), col == *c).clicked() {
-                            *c = col;
-                        }
-                    }
-                });
+        }
+        ui.separator();
+        // mã hex
+        let hid = id.with("hex");
+        ui.horizontal(|ui| {
+            ui.label("Hex:");
+            let mut s: String = ui.data_mut(|d| d.get_temp::<String>(hid)).unwrap_or_else(|| hex(*c));
+            let r = ui.add(egui::TextEdit::singleline(&mut s).desired_width(80.0).font(egui::TextStyle::Monospace));
+            if r.changed()
+                && let Some(v) = parse_hex(&s)
+            {
+                *c = v;
             }
-            ui.separator();
-            // mã hex
-            let hid = id.with("hex");
-            ui.horizontal(|ui| {
-                ui.label("Hex:");
-                let mut s: String = ui.data_mut(|d| d.get_temp::<String>(hid)).unwrap_or_else(|| hex(*c));
-                let r = ui.add(egui::TextEdit::singleline(&mut s).desired_width(80.0).font(egui::TextStyle::Monospace));
-                if r.changed()
-                    && let Some(v) = parse_hex(&s)
-                {
-                    *c = v;
-                }
-                if !r.has_focus() {
-                    s = hex(*c);
-                }
-                if r.lost_focus() && parse_hex(&s).is_some() {
-                    cx.remember(*c);
-                }
-                ui.data_mut(|d| d.insert_temp(hid, s));
-                ui.label(format!("RGB {}, {}, {}", c[0], c[1], c[2]));
-            });
-            // bánh xe màu
-            let mut c32 = Color32::from_rgb(c[0], c[1], c[2]);
-            if egui::widgets::color_picker::color_picker_color32(ui, &mut c32, egui::widgets::color_picker::Alpha::Opaque) {
-                *c = [c32.r(), c32.g(), c32.b()];
+            if !r.has_focus() {
+                s = hex(*c);
             }
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if cfg!(windows)
-                    && let Some(h) = cx.hwnd
-                    && ui.button(t("Bảng màu Windows…")).clicked()
-                {
-                    let mut custom = [0u32; 16];
-                    for (i, v) in cx.custom.iter().take(16).enumerate() {
-                        custom[i] = *v;
-                    }
-                    if let Some(v) = winshell::choose_color(h, *c, &mut custom) {
-                        *c = v;
-                        cx.remember(v);
-                    }
-                    *cx.custom = custom.to_vec();
-                }
-                if let Some(d) = def
-                    && ui.button(t("Mặc định Windows")).on_hover_text(hex(d)).clicked()
-                {
-                    *c = d;
-                }
-            });
+            if r.lost_focus() && parse_hex(&s).is_some() {
+                cx.remember(*c);
+            }
+            ui.data_mut(|d| d.insert_temp(hid, s));
+            ui.label(format!("RGB {}, {}, {}", c[0], c[1], c[2]));
         });
+        // bánh xe màu
+        let mut c32 = Color32::from_rgb(c[0], c[1], c[2]);
+        if egui::widgets::color_picker::color_picker_color32(ui, &mut c32, egui::widgets::color_picker::Alpha::Opaque) {
+            *c = [c32.r(), c32.g(), c32.b()];
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if cfg!(windows)
+                && let Some(h) = cx.hwnd
+                && ui.button(t("Bảng màu Windows…")).clicked()
+            {
+                let mut custom = [0u32; 16];
+                for (i, v) in cx.custom.iter().take(16).enumerate() {
+                    custom[i] = *v;
+                }
+                if let Some(v) = winshell::choose_color(h, *c, &mut custom) {
+                    *c = v;
+                    cx.remember(v);
+                }
+                *cx.custom = custom.to_vec();
+            }
+            if let Some(d) = def
+                && ui.button(t("Mặc định Windows")).on_hover_text(hex(d)).clicked()
+            {
+                *c = d;
+            }
+        });
+    });
     *c != before
 }

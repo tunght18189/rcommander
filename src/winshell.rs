@@ -113,7 +113,12 @@ mod imp {
         RECT { left: 0, top: 0, right: (r.right - r.left).max(1), bottom: (r.bottom - r.top).max(1) }
     }
 
-    unsafe extern "system" fn container_wndproc(hwnd: HWND, msg: u32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+    unsafe extern "system" fn container_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wp: windows::Win32::Foundation::WPARAM,
+        lp: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
         const WM_ERASEBKGND: u32 = 0x0014;
         if msg == WM_ERASEBKGND {
             // tô nền trắng để không thấy rác khi trình xem đang tải
@@ -277,34 +282,27 @@ mod imp {
 
         fn open(&mut self, hwnd: HWND, path: &Path, rect: RECT) -> windows::core::Result<Active> {
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let clsid = self
-                .cache
-                .get(&ext)
-                .copied()
-                .flatten()
-                .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+            let clsid =
+                self.cache.get(&ext).copied().flatten().ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
             let handler: IPreviewHandler = unsafe {
-                CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER)
-                    .or_else(|_| CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER))?
+                CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER).or_else(|_| CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER))?
             };
             let wpath = HSTRING::from(path.as_os_str());
             let mut ok = false;
             if let Ok(init) = handler.cast::<IInitializeWithStream>() {
-                let stream = unsafe {
-                    SHCreateStreamOnFileEx(&wpath, (STGM_READ.0 | STGM_SHARE_DENY_NONE.0) as u32, 0, false, None)
-                };
+                let stream = unsafe { SHCreateStreamOnFileEx(&wpath, STGM_READ.0 | STGM_SHARE_DENY_NONE.0, 0, false, None) };
                 if let Ok(s) = stream {
-                    ok = unsafe { init.Initialize(&s, STGM_READ.0 as u32) }.is_ok();
+                    ok = unsafe { init.Initialize(&s, STGM_READ.0) }.is_ok();
                 }
             }
             if !ok && let Ok(init) = handler.cast::<IInitializeWithItem>() {
                 let item: windows::core::Result<IShellItem> = unsafe { SHCreateItemFromParsingName(&wpath, None) };
                 if let Ok(item) = item {
-                    ok = unsafe { init.Initialize(&item, STGM_READ.0 as u32) }.is_ok();
+                    ok = unsafe { init.Initialize(&item, STGM_READ.0) }.is_ok();
                 }
             }
             if !ok && let Ok(init) = handler.cast::<IInitializeWithFile>() {
-                ok = unsafe { init.Initialize(&wpath, STGM_READ.0 as u32) }.is_ok();
+                ok = unsafe { init.Initialize(&wpath, STGM_READ.0) }.is_ok();
             }
             if !ok {
                 return Err(windows::Win32::Foundation::E_NOINTERFACE.into());
@@ -360,8 +358,8 @@ mod imp {
                     c[3] = 255;
                 } else if premultiplied && c[3] > 0 && c[3] < 255 {
                     let a = c[3] as u32;
-                    for k in 0..3 {
-                        c[k] = ((c[k] as u32 * 255 + a / 2) / a).min(255) as u8;
+                    for v in &mut c[..3] {
+                        *v = ((*v as u32 * 255 + a / 2) / a).min(255) as u8;
                     }
                 }
             }
@@ -449,7 +447,6 @@ mod imp {
         }
     }
 
-
     // -----------------------------------------------------------------------
     // Menu chuột phải của Windows (IContextMenu) + kéo file ra ngoài (SHDoDragDrop)
 
@@ -506,21 +503,7 @@ mod imp {
             let class = w!("RCommanderMenuHost");
             let wc = WNDCLASSW { lpfnWndProc: Some(menu_wndproc), lpszClassName: class, ..Default::default() };
             RegisterClassW(&wc);
-            let h = CreateWindowExW(
-                Default::default(),
-                class,
-                w!(""),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-            )
-            .ok()?;
+            let h = CreateWindowExW(Default::default(), class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, None, None).ok()?;
             MENU_HWND.with(|c| c.set(Some(h.0 as isize)));
             Some(h)
         }
@@ -611,7 +594,7 @@ mod imp {
                 cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
                 fMask: 0x4000, // CMIC_MASK_UNICODE
                 hwnd: main,
-                lpVerb: PCSTR(b"paste\0".as_ptr()),
+                lpVerb: PCSTR(c"paste".as_ptr().cast()),
                 lpVerbW: w!("paste"),
                 lpDirectoryW: PCWSTR(dir.as_ptr()),
                 nShow: SW_SHOWNORMAL.0,

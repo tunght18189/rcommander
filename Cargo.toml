@@ -41,3 +41,10 @@ panic = "abort"
 
 [build-dependencies]
 embed-resource = "3.0.12"
+
+[lints.clippy]
+# kiểu dữ liệu dài trong giao diện / luồng nền và tên biến thể kiểu ...Error là có chủ ý
+type_complexity = "allow"
+enum_variant_names = "allow"
+# báo nhầm với thread_local! đã dùng const { … }
+missing_const_for_thread_local = "allow"

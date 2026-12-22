@@ -228,18 +228,13 @@ pub fn list_subdirs(path: &Path, show_hidden: bool) -> Vec<PathBuf> {
 }
 
 pub fn file_name(p: &Path) -> String {
-    p.file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| p.to_string_lossy().into_owned())
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
 #[cfg(windows)]
 pub fn drives() -> Vec<PathBuf> {
     let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
-    (0..26)
-        .filter(|i| mask & (1 << i) != 0)
-        .map(|i| PathBuf::from(format!("{}:\\", (b'A' + i as u8) as char)))
-        .collect()
+    (0..26).filter(|i| mask & (1 << i) != 0).map(|i| PathBuf::from(format!("{}:\\", (b'A' + i as u8) as char))).collect()
 }
 
 #[cfg(not(windows))]
@@ -254,14 +249,8 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     let w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut free = 0u64;
     let mut total = 0u64;
-    let ok = unsafe {
-        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-            w.as_ptr(),
-            &mut free,
-            &mut total,
-            std::ptr::null_mut(),
-        )
-    };
+    let ok =
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
     (ok != 0).then_some((free, total))
 }
 
@@ -293,7 +282,7 @@ pub fn fmt_bytes_grouped(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push('.');
         }
         out.push(c);
@@ -399,25 +388,14 @@ impl Job {
     }
 }
 
-pub fn spawn_job(
-    kind: JobKind,
-    sources: Vec<PathBuf>,
-    dest: PathBuf,
-    overwrite: Overwrite,
-    ctx: egui::Context,
-) -> Arc<Job> {
+pub fn spawn_job(kind: JobKind, sources: Vec<PathBuf>, dest: PathBuf, overwrite: Overwrite, ctx: egui::Context) -> Arc<Job> {
     let title = match kind {
         JobKind::Copy => tf("Sao chép {} mục → {}", &[&sources.len(), &dest.display()]),
         JobKind::Move => tf("Di chuyển {} mục → {}", &[&sources.len(), &dest.display()]),
         JobKind::Trash => tf("Xóa vào Thùng rác {} mục", &[&sources.len()]),
         JobKind::DeleteForever => tf("Xóa vĩnh viễn {} mục", &[&sources.len()]),
     };
-    let job = Arc::new(Job {
-        kind,
-        title,
-        state: Mutex::new(JobState::default()),
-        cancel: AtomicBool::new(false),
-    });
+    let job = Arc::new(Job { kind, title, state: Mutex::new(JobState::default()), cancel: AtomicBool::new(false) });
     let j = job.clone();
     std::thread::spawn(move || {
         run_job(&j, &sources, &dest, overwrite, &ctx);
@@ -494,12 +472,8 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                 }
                 job.state.lock().unwrap().current = s.display().to_string();
                 let r = retry_locked(s, || {
-                    if fs::symlink_metadata(s).map(|m| m.is_dir()).unwrap_or(false) {
-                        fs::remove_dir_all(s)
-                    } else {
-                        fs::remove_file(s)
-                    }
-                    .map_err(io_err)
+                    if fs::symlink_metadata(s).map(|m| m.is_dir()).unwrap_or(false) { fs::remove_dir_all(s) } else { fs::remove_file(s) }
+                        .map_err(io_err)
                 });
                 if let Err(e) = r {
                     err(job, format!("{}: {e}", s.display()));
@@ -515,11 +489,7 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
             let targets: Vec<(PathBuf, PathBuf)> = sources
                 .iter()
                 .map(|s| {
-                    let t = if single_rename {
-                        dest.to_path_buf()
-                    } else {
-                        dest.join(s.file_name().unwrap_or_default())
-                    };
+                    let t = if single_rename { dest.to_path_buf() } else { dest.join(s.file_name().unwrap_or_default()) };
                     (s.clone(), t)
                 })
                 .collect();
@@ -612,9 +582,7 @@ fn resolve_target(job: &Job, t: &Path, ow: Overwrite) -> Option<PathBuf> {
             let parent = t.parent().unwrap_or(Path::new(""));
             let stem = t.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let ext = t.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
-            (1..10000)
-                .map(|i| parent.join(format!("{stem} ({i}){ext}")))
-                .find(|p| !p.exists())
+            (1..10000).map(|i| parent.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists())
         }
     }
 }

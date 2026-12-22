@@ -503,13 +503,7 @@ impl Default for Config {
         add_folder("Download", dirs::download_dir());
         add_folder("Documents", dirs::document_dir());
         if cfg!(windows) {
-            quick.push(QuickItem {
-                name: "CMD".into(),
-                path: "cmd.exe".into(),
-                kind: QuickKind::App,
-                args: String::new(),
-                icon: None,
-            });
+            quick.push(QuickItem { name: "CMD".into(), path: "cmd.exe".into(), kind: QuickKind::App, args: String::new(), icon: None });
             quick.push(QuickItem {
                 name: "Notepad".into(),
                 path: "notepad.exe".into(),
@@ -520,12 +514,7 @@ impl Default for Config {
         }
         let open_with = if cfg!(windows) {
             vec![
-                OpenWithApp {
-                    name: "Notepad".into(),
-                    path: "notepad.exe".into(),
-                    args: default_args(),
-                    extensions: String::new(),
-                },
+                OpenWithApp { name: "Notepad".into(), path: "notepad.exe".into(), args: default_args(), extensions: String::new() },
                 OpenWithApp {
                     name: "Paint".into(),
                     path: "mspaint.exe".into(),
@@ -536,46 +525,21 @@ impl Default for Config {
         } else {
             Vec::new()
         };
-        let home = dirs::home_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/".into());
+        let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
         Self {
             quick_items: quick,
             open_with,
             color_rules: vec![
+                ColorRule { name: t("Nén").into(), extensions: "zip,rar,7z,tar,gz,xz,bz2,iso".into(), color: [200, 60, 60] },
+                ColorRule { name: t("Chương trình").into(), extensions: "exe,msi,bat,cmd,ps1,com".into(), color: [30, 140, 60] },
                 ColorRule {
-                    name: t("Nén").into(),
-                    extensions: "zip,rar,7z,tar,gz,xz,bz2,iso".into(),
-                    color: [200, 60, 60],
+                    name: t("Ảnh").into(), extensions: "jpg,jpeg,png,gif,bmp,webp,tif,tiff,ico,svg".into(), color: [150, 70, 180]
                 },
-                ColorRule {
-                    name: t("Chương trình").into(),
-                    extensions: "exe,msi,bat,cmd,ps1,com".into(),
-                    color: [30, 140, 60],
-                },
-                ColorRule {
-                    name: t("Ảnh").into(),
-                    extensions: "jpg,jpeg,png,gif,bmp,webp,tif,tiff,ico,svg".into(),
-                    color: [150, 70, 180],
-                },
-                ColorRule {
-                    name: t("Tài liệu").into(),
-                    extensions: "pdf,doc,docx,xls,xlsx,ppt,pptx,txt".into(),
-                    color: [30, 90, 200],
-                },
+                ColorRule { name: t("Tài liệu").into(), extensions: "pdf,doc,docx,xls,xlsx,ppt,pptx,txt".into(), color: [30, 90, 200] },
             ],
             highlights: BTreeMap::new(),
             hotlist: Vec::new(),
-            tabs: [
-                vec![TabSave {
-                    path: home.clone(),
-                    ..Default::default()
-                }],
-                vec![TabSave {
-                    path: home,
-                    ..Default::default()
-                }],
-            ],
+            tabs: [vec![TabSave { path: home.clone(), ..Default::default() }], vec![TabSave { path: home, ..Default::default() }]],
             active_tab: [0, 0],
             active_panel: 0,
             show_hidden: false,
@@ -639,10 +603,7 @@ pub fn config_path() -> PathBuf {
     {
         return dir.join("config.json");
     }
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("RCommander")
-        .join("config.json")
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("RCommander").join("config.json")
 }
 
 impl Config {
@@ -670,17 +631,12 @@ impl Config {
         if ext.is_empty() || !self.ext_colors {
             return None;
         }
-        self.color_rules
-            .iter()
-            .find(|r| ext_in_list(ext, &r.extensions))
-            .map(|r| r.color)
+        self.color_rules.iter().find(|r| ext_in_list(ext, &r.extensions)).map(|r| r.color)
     }
 }
 
 pub fn ext_in_list(ext: &str, list: &str) -> bool {
-    list.split([',', ';', ' '])
-        .map(|s| s.trim().trim_start_matches('.'))
-        .any(|s| !s.is_empty() && s.eq_ignore_ascii_case(ext))
+    list.split([',', ';', ' ']).map(|s| s.trim().trim_start_matches('.')).any(|s| !s.is_empty() && s.eq_ignore_ascii_case(ext))
 }
 
 /// Bảng màu đánh dấu nhanh (Ctrl+1 … Ctrl+8)

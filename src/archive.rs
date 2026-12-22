@@ -442,7 +442,8 @@ mod tests {
     #[ignore]
     fn rar_samples() {
         let dir = std::env::var("RAR_SAMPLES").unwrap();
-        let exp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::env::var("RAR_EXPECTED").unwrap()).unwrap()).unwrap();
+        let exp: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(std::env::var("RAR_EXPECTED").unwrap()).unwrap()).unwrap();
         let (mut ok, mut bad) = (0, 0);
         for (f, v) in exp.as_object().unwrap() {
             if f == "rar5-symlink-win.rar" {
@@ -452,11 +453,28 @@ mod tests {
             let want = v.as_array();
             match (got, want) {
                 (Ok((mut e, _, _)), Some(w)) => {
-                    let mut e: Vec<_> = e.drain(..).map(|(n, d, s)| (n.replace('\\', "/").trim_end_matches('/').to_string(), d, if d { 0 } else { s })).collect();
+                    let mut e: Vec<_> = e
+                        .drain(..)
+                        .map(|(n, d, s)| (n.replace('\\', "/").trim_end_matches('/').to_string(), d, if d { 0 } else { s }))
+                        .collect();
                     e.sort();
-                    let mut w: Vec<_> = w.iter().map(|x| (x[0].as_str().unwrap().to_string(), x[1].as_bool().unwrap(), if x[1].as_bool().unwrap() { 0 } else { x[2].as_u64().unwrap() })).collect();
+                    let mut w: Vec<_> = w
+                        .iter()
+                        .map(|x| {
+                            (
+                                x[0].as_str().unwrap().to_string(),
+                                x[1].as_bool().unwrap(),
+                                if x[1].as_bool().unwrap() { 0 } else { x[2].as_u64().unwrap() },
+                            )
+                        })
+                        .collect();
                     w.sort();
-                    if e == w { ok += 1 } else { bad += 1; println!("DIFF {f}\n got {e:?}\n want {w:?}") }
+                    if e == w {
+                        ok += 1
+                    } else {
+                        bad += 1;
+                        println!("DIFF {f}\n got {e:?}\n want {w:?}")
+                    }
                 }
                 (Err(ArchError::Locked), Some(w)) if w.is_empty() => ok += 1,
                 (r, w) => println!("{f}: got {:?} want {:?}", r.map(|x| x.0.len()), w.map(|w| w.len()).ok_or(v.to_string())),

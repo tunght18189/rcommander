@@ -284,13 +284,14 @@ pub fn page(ui: &mut egui::Ui, cfg: &mut Config, st: &mut PreviewState, hwnd: Op
         // cột phải: tùy chọn + đường dẫn
         ui.vertical(|ui| {
             egui::Grid::new("dc_opts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                changed |= ui.checkbox(&mut th.inverted_selection, t("Đảo màu mục đánh dấu")).on_hover_text(t("Mục đánh dấu được tô nền bằng màu đánh dấu")).changed();
+                changed |= ui
+                    .checkbox(&mut th.inverted_selection, t("Đảo màu mục đánh dấu"))
+                    .on_hover_text(t("Mục đánh dấu được tô nền bằng màu đánh dấu"))
+                    .changed();
                 changed |= ui.checkbox(&mut th.use_inactive_sel, t("Tô thanh chọn ở khung không dùng")).changed();
                 ui.end_row();
                 changed |= ui.checkbox(&mut th.frame_cursor, t("Thanh chọn dạng khung viền")).changed();
-                changed |= ui
-                    .checkbox(&mut th.allow_overcolor, t("Giữ màu theo đuôi file trên thanh chọn"))
-                    .changed();
+                changed |= ui.checkbox(&mut th.allow_overcolor, t("Giữ màu theo đuôi file trên thanh chọn")).changed();
                 ui.end_row();
                 changed |= ui.checkbox(&mut th.alt_rows, t("Tô màu dòng xen kẽ")).changed();
                 if ui.checkbox(&mut th.dark_ui, t("Menu và nút kiểu tối")).changed() {
@@ -349,7 +350,13 @@ fn preview(ui: &mut egui::Ui, th: &Theme, cfg: &Config, st: &mut PreviewState, p
     let (pr, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
     let (pbg, ptx) = if active { (th.path_active_bg, th.path_active_text) } else { (th.path_inactive_bg, th.path_inactive_text) };
     ui.painter().rect_filled(pr, 0.0, c32(pbg));
-    ui.painter().text(Pos2::new(pr.min.x + 6.0, pr.center().y), egui::Align2::LEFT_CENTER, "C: › RCommander › Demo", font.clone(), c32(ptx));
+    ui.painter().text(
+        Pos2::new(pr.min.x + 6.0, pr.center().y),
+        egui::Align2::LEFT_CENTER,
+        "C: › RCommander › Demo",
+        font.clone(),
+        c32(ptx),
+    );
     // tiêu đề cột
     let (hr, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
     ui.painter().rect_filled(hr, 0.0, c32(th.header_bg));

@@ -1,7 +1,7 @@
 //! Khung xem trước: ảnh, văn bản, hex, thông tin thư mục. Đọc file ở luồng nền.
 
-use crate::i18n::{t, tf};
 use crate::fsutil::{self, fmt_size};
+use crate::i18n::{t, tf};
 use eframe::egui;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,13 +14,11 @@ const IMAGE_FILE_LIMIT: u64 = 150 * 1024 * 1024;
 const IMAGE_MAX_DIM: u32 = 2560;
 
 const TEXT_EXT: &[&str] = &[
-    "txt", "log", "ini", "cfg", "conf", "json", "xml", "html", "htm", "css", "js", "ts", "md", "csv",
-    "tsv", "bat", "cmd", "ps1", "sh", "py", "rs", "c", "h", "cpp", "hpp", "cs", "java", "go", "php",
-    "sql", "yaml", "yml", "toml", "reg", "inf", "nfo", "srt", "vbs", "lua", "pas", "lpr", "lfm",
+    "txt", "log", "ini", "cfg", "conf", "json", "xml", "html", "htm", "css", "js", "ts", "md", "csv", "tsv", "bat", "cmd", "ps1", "sh",
+    "py", "rs", "c", "h", "cpp", "hpp", "cs", "java", "go", "php", "sql", "yaml", "yml", "toml", "reg", "inf", "nfo", "srt", "vbs", "lua",
+    "pas", "lpr", "lfm",
 ];
-const IMAGE_EXT: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff",
-];
+const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff"];
 
 /// Loại file mà chương trình tự xem trước tốt hơn trình xem của Windows
 pub fn own_preview(ext: &str) -> bool {
@@ -28,12 +26,30 @@ pub fn own_preview(ext: &str) -> bool {
 }
 
 pub enum Loaded {
-    Image { w: u32, h: u32, orig: (u32, u32), rgba: Vec<u8> },
+    Image {
+        w: u32,
+        h: u32,
+        orig: (u32, u32),
+        rgba: Vec<u8>,
+    },
     /// GIF động: các khung hình (rộng, cao, rgba, thời gian hiện – ms)
-    Anim { orig: (u32, u32), frames: Vec<(u32, u32, Vec<u8>, u32)> },
-    Text { text: String, truncated: bool, encoding: &'static str },
+    Anim {
+        orig: (u32, u32),
+        frames: Vec<(u32, u32, Vec<u8>, u32)>,
+    },
+    Text {
+        text: String,
+        truncated: bool,
+        encoding: &'static str,
+    },
     Hex(String),
-    Folder { dirs: usize, files: usize, size: u64, items: Vec<(String, bool)>, more: bool },
+    Folder {
+        dirs: usize,
+        files: usize,
+        size: u64,
+        items: Vec<(String, bool)>,
+        more: bool,
+    },
     Archive(crate::archive::ArchiveInfo),
     Error(String),
 }
@@ -137,11 +153,7 @@ impl Previewer {
             self.content = match r.data {
                 Loaded::Image { w, h, orig, rgba } => {
                     let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                    let tex = ctx.load_texture(
-                        format!("preview-{}", r.path.display()),
-                        img,
-                        egui::TextureOptions::LINEAR,
-                    );
+                    let tex = ctx.load_texture(format!("preview-{}", r.path.display()), img, egui::TextureOptions::LINEAR);
                     Content::Image { tex, orig }
                 }
                 Loaded::Anim { orig, frames } => {
@@ -160,9 +172,7 @@ impl Previewer {
                 }
                 Loaded::Text { text, truncated, encoding } => Content::Text { text, truncated, encoding },
                 Loaded::Hex(s) => Content::Hex(s),
-                Loaded::Folder { dirs, files, size, items, more } => {
-                    Content::Folder { dirs, files, size, items, more }
-                }
+                Loaded::Folder { dirs, files, size, items, more } => Content::Folder { dirs, files, size, items, more },
                 Loaded::Archive(a) => Content::Archive(a),
                 Loaded::Error(e) => Content::Error(e),
             };
@@ -197,10 +207,7 @@ fn load(p: &Path) -> Loaded {
     if md.is_dir() {
         return load_folder(p);
     }
-    let ext = p
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if IMAGE_EXT.contains(&ext.as_str()) && md.len() <= IMAGE_FILE_LIMIT {
         if ext == "gif"
             && let Some(a) = load_gif_anim(p)
@@ -215,7 +222,9 @@ fn load(p: &Path) -> Loaded {
     if crate::archive::is_archive(&ext) {
         return match crate::archive::read(p, &ext) {
             Ok(a) => Loaded::Archive(a),
-            Err(crate::archive::ArchError::Locked) => Loaded::Error(t("🔒 File nén có mật khẩu cho cả danh sách file – cần mật khẩu mới xem được bên trong.").to_string()),
+            Err(crate::archive::ArchError::Locked) => {
+                Loaded::Error(t("🔒 File nén có mật khẩu cho cả danh sách file – cần mật khẩu mới xem được bên trong.").to_string())
+            }
             Err(crate::archive::ArchError::Other(e)) => Loaded::Error(tf("Không đọc được file nén: {}", &[&e])),
         };
     }
@@ -281,11 +290,7 @@ fn load_image(p: &Path) -> std::result::Result<Loaded, String> {
         .decode()
         .map_err(|e| e.to_string())?;
     let orig = (img.width(), img.height());
-    let img = if img.width() > IMAGE_MAX_DIM || img.height() > IMAGE_MAX_DIM {
-        img.thumbnail(IMAGE_MAX_DIM, IMAGE_MAX_DIM)
-    } else {
-        img
-    };
+    let img = if img.width() > IMAGE_MAX_DIM || img.height() > IMAGE_MAX_DIM { img.thumbnail(IMAGE_MAX_DIM, IMAGE_MAX_DIM) } else { img };
     let rgba = img.to_rgba8();
     Ok(Loaded::Image { w: rgba.width(), h: rgba.height(), orig, rgba: rgba.into_raw() })
 }
@@ -390,7 +395,14 @@ pub struct MediaUi<'a> {
     pub autoplay: &'a mut bool,
 }
 
-pub fn show(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, external: bool, action: &mut Option<PreviewAction>, media: Option<MediaUi>) -> Option<egui::Rect> {
+pub fn show(
+    ui: &mut egui::Ui,
+    pv: &mut Previewer,
+    wrap: &mut bool,
+    external: bool,
+    action: &mut Option<PreviewAction>,
+    media: Option<MediaUi>,
+) -> Option<egui::Rect> {
     let Some(path) = pv.path.clone() else {
         ui.centered_and_justified(|ui| ui.weak(t("Chọn một file để xem trước")));
         return None;
@@ -553,7 +565,11 @@ fn content_ui(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, action: &m
                     if *is_dir {
                         // biểu tượng thư mục nhỏ
                         let body = egui::Rect::from_center_size(egui::pos2(r.min.x + 11.0, cy + 1.0), egui::vec2(14.0, 10.0));
-                        ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(body.min.x, body.min.y - 2.5), egui::vec2(6.0, 3.0)), 1.0, egui::Color32::from_rgb(200, 150, 40));
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(egui::pos2(body.min.x, body.min.y - 2.5), egui::vec2(6.0, 3.0)),
+                            1.0,
+                            egui::Color32::from_rgb(200, 150, 40),
+                        );
                         ui.painter().rect_filled(body, 1.5, egui::Color32::from_rgb(250, 200, 80));
                     }
                     ui.painter().with_clip_rect(r).text(
@@ -686,7 +702,8 @@ const MEDIA_BAR_H: f32 = 34.0;
 
 /// Ô "Tự phát" trên thanh điều khiển (cũng có trong Cài đặt › Chung)
 fn autoplay_box(ui: &mut egui::Ui, autoplay: &mut bool, cmds: &mut Vec<crate::video::VideoCmd>) {
-    if ui.checkbox(autoplay, t("Tự phát")).on_hover_text(t("Tự phát video / nhạc khi chọn file. Tắt: chỉ phát khi bấm ▶")).changed() {
+    if ui.checkbox(autoplay, t("Tự phát")).on_hover_text(t("Tự phát video / nhạc khi chọn file. Tắt: chỉ phát khi bấm ▶")).changed()
+    {
         cmds.push(crate::video::VideoCmd::Autoplay);
     }
 }
@@ -708,11 +725,23 @@ fn media_ui(ui: &mut egui::Ui, m: MediaUi) -> Option<egui::Rect> {
     if has_video {
         ui.painter().rect_filled(video_rect, 0.0, egui::Color32::BLACK);
         if m.info.is_none() || info.has_video.is_none() {
-            ui.painter().text(video_rect.center(), egui::Align2::CENTER_CENTER, t("Đang mở…"), egui::TextStyle::Body.resolve(ui.style()), egui::Color32::GRAY);
+            ui.painter().text(
+                video_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                t("Đang mở…"),
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::Color32::GRAY,
+            );
         }
     } else {
         // chỉ có tiếng (nhạc)
-        ui.painter().text(video_rect.center(), egui::Align2::CENTER_CENTER, "♫", egui::FontId::proportional(96.0), ui.visuals().weak_text_color());
+        ui.painter().text(
+            video_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "♫",
+            egui::FontId::proportional(96.0),
+            ui.visuals().weak_text_color(),
+        );
     }
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;

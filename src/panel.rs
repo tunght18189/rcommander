@@ -5,9 +5,9 @@ use crate::fsutil::{self, Entry, path_key};
 use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Instant, SystemTime};
 
 /// Tin nhắn từ luồng tìm kiếm
@@ -20,9 +20,11 @@ pub enum SearchMsg {
 /// Nhiều mẫu cách nhau bởi dấu ; (vd: *.doc*;*.xls*)
 pub fn name_matches(name: &str, pattern: &str) -> bool {
     let name = name.to_lowercase();
-    pattern.split(';').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).any(|p| {
-        if p.contains('*') || p.contains('?') { glob(&name, &p) } else { name.contains(&p) }
-    })
+    pattern
+        .split(';')
+        .map(|p| p.trim().to_lowercase())
+        .filter(|p| !p.is_empty())
+        .any(|p| if p.contains('*') || p.contains('?') { glob(&name, &p) } else { name.contains(&p) })
 }
 
 fn glob(s: &str, p: &str) -> bool {
@@ -142,14 +144,10 @@ impl Tab {
         t.focus_after_load = s.cursor.clone();
         if !s.history.is_empty() {
             t.history = s.history.iter().map(PathBuf::from).collect();
-            t.hist_pos = t
-                .history
-                .iter()
-                .rposition(|h| path_key(h) == path_key(&t.path))
-                .unwrap_or_else(|| {
-                    t.history.push(t.path.clone());
-                    t.history.len() - 1
-                });
+            t.hist_pos = t.history.iter().rposition(|h| path_key(h) == path_key(&t.path)).unwrap_or_else(|| {
+                t.history.push(t.path.clone());
+                t.history.len() - 1
+            });
         }
         t
     }
@@ -406,13 +404,8 @@ impl Tab {
 
     /// Các mục được đánh dấu; nếu không có thì là mục dưới con trỏ (trừ "..")
     pub fn targets(&self) -> Vec<PathBuf> {
-        let sel: Vec<PathBuf> = self
-            .view
-            .iter()
-            .map(|&i| &self.entries[i])
-            .filter(|e| !e.is_parent && self.is_selected(e))
-            .map(|e| e.path.clone())
-            .collect();
+        let sel: Vec<PathBuf> =
+            self.view.iter().map(|&i| &self.entries[i]).filter(|e| !e.is_parent && self.is_selected(e)).map(|e| e.path.clone()).collect();
         if !sel.is_empty() {
             return sel;
         }

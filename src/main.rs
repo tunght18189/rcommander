@@ -15,6 +15,7 @@ mod video;
 mod winshell;
 
 fn main() -> eframe::Result {
+    install_crash_log();
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(if config::is_portable() { "RCommander (Portable)" } else { "RCommander" })
@@ -28,6 +29,23 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("RCommander", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
+
+/// Ghi panic (kèm backtrace) vào crash.log cạnh file cấu hình: bản release không có console
+/// và dùng panic = "abort", nên nếu không ghi lại thì app chỉ tự tắt mà không để lại dấu vết.
+fn install_crash_log() {
+    let log = config::config_path().with_file_name("crash.log");
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let msg = format!("=== v{} unix={now}\n{info}\n{bt}\n\n", env!("CARGO_PKG_VERSION"));
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+            use std::io::Write;
+            let _ = f.write_all(msg.as_bytes());
+        }
+        prev(info);
+    }));
 }
 
 /// Icon cửa sổ (thanh tiêu đề, taskbar khi đang chạy)

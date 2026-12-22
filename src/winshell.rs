@@ -290,8 +290,11 @@ mod imp {
             let wpath = HSTRING::from(path.as_os_str());
             let mut ok = false;
             if let Ok(init) = handler.cast::<IInitializeWithStream>() {
-                let stream = unsafe { SHCreateStreamOnFileEx(&wpath, STGM_READ.0 | STGM_SHARE_DENY_NONE.0, 0, false, None) };
-                if let Ok(s) = stream {
+                // Đọc file vào RAM rồi đưa stream trong bộ nhớ: RCommander không giữ handle nào tới file.
+                // (Trước đây dùng stream mở thẳng file: nếu trình xem không nhả tham chiếu, handle bị giữ
+                // tới khi tắt app → xóa "thành công" nhưng file vẫn còn ở trạng thái chờ xóa.)
+                let stream = mem_stream(path);
+                if let Some(s) = stream {
                     ok = unsafe { init.Initialize(&s, STGM_READ.0) }.is_ok();
                 }
             }
@@ -307,16 +310,35 @@ mod imp {
             if !ok {
                 return Err(windows::Win32::Foundation::E_NOINTERFACE.into());
             }
-            let container = self.container_at(hwnd, &rect).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
             let lr = local(&rect);
+            let shown = match self.container_at(hwnd, &rect) {
+                Some(container) => unsafe { handler.SetWindow(container, &lr).and_then(|_| handler.DoPreview()) },
+                None => Err(windows::Win32::Foundation::E_FAIL.into()),
+            };
+            if let Err(e) = shown {
+                // file hỏng / trình xem lỗi: vẫn phải Unload để trình xem nhả file
+                unsafe {
+                    let _ = handler.Unload();
+                }
+                return Err(e);
+            }
+            // một số trình xem chỉ nhận kích thước sau khi DoPreview
             unsafe {
-                handler.SetWindow(container, &lr)?;
-                handler.DoPreview()?;
-                // một số trình xem chỉ nhận kích thước sau khi DoPreview
                 let _ = handler.SetRect(&lr);
             }
             Ok(Active { handler, path: path.to_path_buf(), rect, opened: Instant::now() })
         }
+    }
+
+    /// Stream trong bộ nhớ chứa nội dung file (tối đa 64 MB; lớn hơn thì để trình xem tự mở file).
+    /// File chỉ mở trong lúc đọc rồi đóng ngay.
+    fn mem_stream(path: &Path) -> Option<IStream> {
+        const MAX: u64 = 64 << 20;
+        if std::fs::metadata(path).ok()?.len() > MAX {
+            return None;
+        }
+        let data = std::fs::read(path).ok()?;
+        unsafe { SHCreateMemStream(Some(&data)) }
     }
 
     impl Drop for PreviewHost {

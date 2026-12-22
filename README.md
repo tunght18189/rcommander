@@ -159,6 +159,10 @@ Hoặc build bằng lệnh cargo:
 
 Giao diện dùng thư viện [egui](https://github.com/emilk/egui) (bản 0.38).
 
+**Phát triển với Claude Code (VS Code):**
+- Mở thư mục repo trong VS Code. Claude Code tự đọc `CLAUDE.md` (bản đồ mã, quy ước, cách phát hành) và `.claude/settings.json` (lệnh được phép chạy, lệnh cần hỏi, file không đọc).
+- Phát hành: nâng version, viết `.github/release-notes/v<ver>.md`, rồi đẩy tag `v<ver>`. CI tự build và tạo bản phát hành.
+
 ---
 
 ## English

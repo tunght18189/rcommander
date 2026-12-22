@@ -1,0 +1,71 @@
+# RCommander
+
+Trình quản lý file cho Windows, viết bằng Rust và egui 0.38. Bố cục: cây thư mục | 2 khung file trên/dưới | khung xem trước cao hết màn.
+Trả lời người dùng bằng tiếng Việt, ngắn gọn. Repo: `tunght18189/rcommander`, nhánh `main`.
+
+## Bản đồ mã (Grep trước, chỉ đọc vùng cần sửa)
+- `app.rs`: toàn bộ giao diện (file rất lớn – tìm theo tên).
+  - `enum Action`, xử lý trong `fn apply`
+  - `file_panel` / `file_panel_body`, `panels_ui`, `toolbar`, `fkey_bar`
+  - `handle_keys`, `settings_window`, các hộp thoại `enum Dialog`
+  - `apply_style`
+- `panel.rs`: Tab và khung (lịch sử, sắp xếp, lọc, tìm kiếm). `config.rs`: `Config`/`Theme`, đường dẫn cấu hình, chế độ portable.
+- `fsutil.rs`: đọc thư mục, UNC/NAS, sao chép/di chuyển/xóa chạy nền (`spawn_job`, `run_job`, `retry_locked`).
+- `preview.rs`: luồng nền đọc file; `show()` vẽ ảnh, văn bản, thư mục, file nén và thanh video.
+- `archive.rs`: đọc danh mục zip/7z/rar (RAR tự đọc header). `video.rs`: phát video qua MFPlay (Windows).
+- `winshell.rs`: COM của Windows: preview handler, menu chuột phải, icon, kéo ra ngoài, chọn màu. `platform.rs`: clipboard, mở chương trình.
+- `themeui.rs`: trang màu kiểu Double Commander, `row_look`. `colorpick.rs`: ô chọn màu. `i18n.rs`: bảng dịch EN.
+
+## Lệnh
+- Kiểm nhanh: `cargo check -q 2>&1 | tail -40`. Chạy thử: `cargo run`.
+- Trước khi commit: `cargo fmt`, `cargo clippy -q -- -D warnings`, `cargo test -q`. Cả ba hiện đều sạch – giữ nguyên.
+- Đóng gói vào `dist\`: `.\build.ps1`. Features: mặc định `wgpu`; `opengl`; `portable`.
+
+## Quy ước & cạm bẫy
+- **Chuỗi giao diện:**
+  - Viết bằng tiếng Việt trong `tr("…")` (app.rs) hoặc `t()`/`tf("… {}", &[&x])` (file khác), rồi thêm cặp `("vi", "en")` vào bảng `EN` trong `i18n.rs`.
+  - Test `all_strings_translated` sẽ báo chuỗi thiếu bản dịch.
+  - Nếu thêm file .rs mới có chuỗi giao diện, thêm `include_str!` cho file đó vào test.
+- **Cấu hình:**
+  - `Config` dùng `#[serde(default)]`. Trường mới phải có giá trị trong `impl Default`. Không đổi tên hay xóa trường, vì cấu hình cũ của người dùng phải đọc được.
+  - Khi thử, không xóa `%APPDATA%\RCommander\config.json`.
+- **Code chỉ cho Windows:** viết trong `#[cfg(windows)] mod imp` và luôn kèm bản stub cho hệ khác, để `cargo test` biên dịch được mọi nơi.
+  - Hàm Win32 dùng crate `windows` 0.101 (nhớ thêm feature vào Cargo.toml).
+  - DLL có thể thiếu trên máy (ví dụ Media Foundation trên Windows bản N) thì nạp động bằng `LoadLibraryW`, không link tĩnh.
+- **egui 0.38:**
+  - Dùng `egui::Panel::top/left/...`, `App::ui`, `ui.close()`.
+  - Dùng `Id::unique` (`Id::new` đã deprecated).
+  - `NativeOptions.clipboard_shortcuts = false`, nên Ctrl+C/X/V tự xử lý: với ô chữ dùng `text_edit_clipboard`, với file dùng `platform`.
+- **Preview handler và trình phát video giữ file mở.**
+  - Mọi thao tác xóa/di chuyển/đổi tên phải gọi `release_preview()` trước. Đã gắn sẵn trước mọi `spawn_job`.
+  - Lúc job đang chạy thì không mở lại khung xem trước (`file_job_running`).
+- **Không hỏi xác nhận khi sao chép/di chuyển**, chỉ hỏi khi trùng tên file (`confirm_drop` mặc định false).
+- **Không thêm thư viện nặng** nếu chưa hỏi. Không commit `dist/`, `target/`.
+
+## Kiểm thử
+- Logic thuần thì viết unit test, ví dụ test `tree_and_root`, `unc_paths`, `locked_detection`.
+- Kiểm tra bộ đọc RAR với file mẫu: test `rar_samples` (đang `#[ignore]`, cần biến môi trường `RAR_SAMPLES`/`RAR_EXPECTED`).
+- Giao diện và code `cfg(windows)`: chạy `cargo run` rồi thử đúng tính năng vừa sửa.
+- Trên máy không phải Windows, đặt `RC_FAKE_VIDEO=1` để giả lập trình phát và xem thanh điều khiển video.
+
+## Phát hành (chỉ khi người dùng yêu cầu)
+1. Nâng `version` trong `Cargo.toml` và cập nhật README nếu có tính năng mới.
+2. Viết `.github/release-notes/v<ver>.md`: ngắn, nêu điểm mới, bảng tải về (xem mẫu ở bản trước).
+3. Commit, rồi `git tag v<ver>` và `git push origin main v<ver>`.
+4. CI (`.github/workflows/build.yml`) build trên Windows, tạo Release lấy nội dung từ file ở bước 2, và gắn 3 file: `RCommander.exe`, `RCommander-OpenGL.exe`, `RCommander-<ver>-portable-win64.zip`.
+5. Theo dõi bằng `gh run watch`.
+
+## Tiến độ bàn giao hiện tại
+- Bản phát hành mới nhất: v0.7.3 (kéo thả tab). `main` = v0.7.3 cộng thêm phần dọn fmt/clippy và các file hướng dẫn này.
+- **Chưa kiểm trên Windows thật:**
+  - kéo thả tab;
+  - thanh cuộn hoặc vạch đánh dấu khung đang dùng;
+  - xóa file đang mở trong khung xem trước;
+  - xem trước 7z/rar;
+  - chế độ ▶ khi tắt tự phát.
+- **Video:** người dùng xác nhận phát được.
+- **Ý tưởng đã đề xuất, chưa làm:** kéo tab sang khung kia.
+- **Giới hạn đã biết:**
+  - Tên trong file zip không theo chuẩn UTF‑8 được đọc theo CP437, nên có thể lỗi dấu.
+  - Liên kết thư mục (link/junction) trong RAR được coi là thư mục.
+  - Định dạng video phát được tùy codec trên máy.

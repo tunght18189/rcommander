@@ -2,3 +2,4 @@ target/
 *.zip
 /dist/
 resources/app.rc
+.claude/settings.local.json

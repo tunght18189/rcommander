@@ -251,11 +251,11 @@ fn load(p: &Path) -> Loaded {
 
 fn decode_text(buf: &[u8], known_text: bool) -> Option<(String, &'static str)> {
     if buf.starts_with(&[0xFF, 0xFE]) {
-        let u: Vec<u16> = buf[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let u: Vec<u16> = buf[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         return Some((String::from_utf16_lossy(&u), "UTF-16 LE"));
     }
     if buf.starts_with(&[0xFE, 0xFF]) {
-        let u: Vec<u16> = buf[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let u: Vec<u16> = buf[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
         return Some((String::from_utf16_lossy(&u), "UTF-16 BE"));
     }
     let body = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(buf);

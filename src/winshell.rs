@@ -351,8 +351,8 @@ mod imp {
             if n == 0 {
                 return None;
             }
-            let has_alpha = px.chunks_exact(4).any(|c| c[3] != 0);
-            for c in px.chunks_exact_mut(4) {
+            let has_alpha = px.as_chunks::<4>().0.iter().any(|c| c[3] != 0);
+            for c in px.as_chunks_mut::<4>().0.iter_mut() {
                 c.swap(0, 2); // BGRA -> RGBA
                 if !has_alpha {
                     c[3] = 255;
@@ -374,11 +374,11 @@ mod imp {
             let mut out = if !info.hbmColor.is_invalid() { bitmap_to_rgba(info.hbmColor, false) } else { None };
             // icon cũ không có kênh alpha: dùng mask
             if let Some(img) = &mut out
-                && img.px.chunks_exact(4).all(|c| c[3] == 255)
+                && img.px.as_chunks::<4>().0.iter().all(|c| c[3] == 255)
                 && let Some(mask) = bitmap_to_rgba(info.hbmMask, false)
                 && mask.w == img.w
             {
-                for (c, m) in img.px.chunks_exact_mut(4).zip(mask.px.chunks_exact(4)) {
+                for (c, m) in img.px.as_chunks_mut::<4>().0.iter_mut().zip(mask.px.as_chunks::<4>().0) {
                     c[3] = if m[0] > 128 { 0 } else { 255 };
                 }
             }

@@ -17,7 +17,6 @@ raw-window-handle = "0.6"
 chrono = "0.4.46"
 dirs = "7.0.0"
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "default_fonts", "system_fonts", "clipboard", "links", "x11", "wayland"] }
-egui_extras = { version = "0.38.0", features = ["image"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff"] }
 open = "5.4.5"
 rfd = "0.18.0"

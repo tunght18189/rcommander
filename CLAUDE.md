@@ -57,7 +57,7 @@ Trả lời người dùng bằng tiếng Việt, ngắn gọn. Repo: `tunght181
 5. Theo dõi bằng `gh run watch`.
 
 ## Tiến độ bàn giao hiện tại
-- Bản phát hành mới nhất: v0.7.5 (chặn tác vụ trùng trên cùng một file).
+- Bản phát hành mới nhất: v0.7.6 (rê chuột vào tab chỉ đổi màu, không giật).
 - **Người dùng đã thử trên Windows (23/12/2026), kết quả khả quan:** kéo thả tab, thanh cuộn/vạch đánh dấu khung, xem trước 7z/rar, chế độ ▶ khi tắt tự phát, chặn tác vụ trùng. Video phát được.
 - **App tự đóng khi xóa/di chuyển/đổi tên nhanh; file thành chữ thường và không biến mất:** nhiều khả năng do phần mềm bảo mật giám sát hành vi (Trend Micro), không phải do khung xem trước.
   - Dấu hiệu: thoát với code 0, không có `crash.log`; xem (chỉ đọc) `…\Trend Micro\Client Server Security Agent\Misc\AEGIS_BM.log`.

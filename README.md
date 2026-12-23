@@ -94,6 +94,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Kéo thả**: kéo file sang khung kia hoặc vào một thư mục để sao chép (giữ Shift để di chuyển). Thả file từ Explorer vào khung để sao chép vào đó.
 - **Không hỏi xác nhận khi sao chép / di chuyển**: F5, F6, Ctrl+V, kéo thả giữa hai khung, kéo từ Explorer vào, thả lên nút thư mục, và lệnh "Sao chép / Di chuyển sang khung kia" trong menu chuột phải đều chép ngay.
   Chỉ khi ở đích đã có file trùng tên mới hiện bảng chọn Ghi đè / Bỏ qua file trùng / Tự đổi tên / Hủy.
+  File đang được một tác vụ khác xử lý thì được bỏ qua, có báo ở thanh trạng thái.
   Dán (Ctrl+V) vào chính thư mục chứa file thì tạo bản sao `tên (1).đuôi`, giống Explorer.
   Muốn luôn được hỏi trước: bật "Hỏi xác nhận khi sao chép / di chuyển" trong Cài đặt › Chung. Khi hai khung cùng một thư mục, F5/F6 vẫn mở hộp thoại để bạn đặt tên mới.
 - **Kéo file ra ngoài cửa sổ**: kéo từ RCommander sang Explorer, Desktop, Zalo, Outlook, trình duyệt… để sao chép, di chuyển hoặc đính kèm. Kéo giữa hai cửa sổ RCommander cũng được.

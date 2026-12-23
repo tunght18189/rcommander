@@ -865,8 +865,7 @@ impl App {
                     let (same, other): (Vec<PathBuf>, Vec<PathBuf>) =
                         files.into_iter().partition(|f| f.parent().is_some_and(|pp| path_key(pp) == path_key(&dest)));
                     if !same.is_empty() && kind == JobKind::Copy {
-                        self.release_preview();
-                        self.jobs.push(fsutil::spawn_job(kind, same, dest.clone(), Overwrite::RenameNew, ctx.clone()));
+                        self.start_job(kind, same, dest.clone(), Overwrite::RenameNew, ctx);
                     }
                     if !other.is_empty() {
                         self.apply(Action::DropCopy { files: other, dest, kind }, ctx);
@@ -926,8 +925,7 @@ impl App {
                     self.open_dialog(Dialog::Delete { sources, permanent });
                 } else {
                     let k = if permanent { JobKind::DeleteForever } else { JobKind::Trash };
-                    self.release_preview();
-                    self.jobs.push(fsutil::spawn_job(k, sources, PathBuf::new(), Overwrite::Skip, ctx.clone()));
+                    self.start_job(k, sources, PathBuf::new(), Overwrite::Skip, ctx);
                 }
             }
             Action::View => {
@@ -1217,10 +1215,12 @@ impl App {
                 let names: Vec<String> = files.iter().filter_map(dup).collect();
                 if names.is_empty() {
                     let n = files.len();
-                    self.release_preview();
-                    self.jobs.push(fsutil::spawn_job(kind, files, dest.clone(), Overwrite::Skip, ctx.clone()));
-                    let msg = if kind == JobKind::Move { "Đang di chuyển {} mục vào {}" } else { "Đang sao chép {} mục vào {}" };
-                    self.set_status(tf(msg, &[&n, &fsutil::file_name(&dest)]));
+                    // có mục bị bỏ qua: giữ thông báo của start_job
+                    if self.start_job(kind, files, dest.clone(), Overwrite::Skip, ctx) == n {
+                        let msg =
+                            if kind == JobKind::Move { "Đang di chuyển {} mục vào {}" } else { "Đang sao chép {} mục vào {}" };
+                        self.set_status(tf(msg, &[&n, &fsutil::file_name(&dest)]));
+                    }
                 } else {
                     self.open_dialog(Dialog::Conflict { kind, sources: files, dest, names });
                 }
@@ -1955,6 +1955,35 @@ impl App {
     fn release_preview(&mut self) {
         self.host.close();
         self.video.close();
+    }
+
+    /// Chạy một tác vụ file ở nền. Bỏ qua những mục mà tác vụ trước còn đang xử lý
+    /// (bấm nhanh hai lần, hoặc tác vụ trước bị treo). Trả về số mục thực sự được chạy.
+    fn start_job(&mut self, kind: JobKind, sources: Vec<PathBuf>, mut dest: PathBuf, ow: Overwrite, ctx: &egui::Context) -> usize {
+        let total = sources.len();
+        let free: Vec<PathBuf> = sources.into_iter().filter(|s| !self.path_busy(kind, s)).collect();
+        let n = free.len();
+        // run_job coi "1 nguồn + đích chưa có" là đổi tên: khi chỉ còn 1 mục do lọc bớt thì đích vẫn là thư mục
+        if n == 1
+            && total > 1
+            && matches!(kind, JobKind::Copy | JobKind::Move)
+            && !dest.is_dir()
+            && let Some(name) = free[0].file_name()
+        {
+            dest.push(name);
+        }
+        if n > 0 {
+            self.release_preview();
+            self.jobs.push(fsutil::spawn_job(kind, free, dest, ow, ctx.clone()));
+        }
+        if n < total {
+            self.set_status(tf("Bỏ qua {} mục đang được tác vụ khác xử lý", &[&(total - n)]));
+        }
+        n
+    }
+
+    fn path_busy(&self, kind: JobKind, p: &Path) -> bool {
+        self.jobs.iter().any(|j| j.blocks(kind, p))
     }
 
     /// Đang có việc xóa / di chuyển chạy nền: tạm không mở file trong khung xem trước
@@ -2732,8 +2761,7 @@ impl App {
                         }
                     });
                     if let Some(ow) = choice {
-                        self.release_preview();
-                    self.jobs.push(fsutil::spawn_job(*kind, sources.clone(), dest.clone(), ow, ctx.clone()));
+                        self.start_job(*kind, sources.clone(), dest.clone(), ow, ctx);
                         close = true;
                     }
                 }
@@ -2767,8 +2795,7 @@ impl App {
                         if ui.button(RichText::new(format!("  {verb}  ")).strong()).clicked() || (enter && r.lost_focus()) {
                             let dest_p = PathBuf::from(dest.trim().trim_matches('"'));
                             let dest_p = if dest_p.is_relative() { self.tab().path.join(dest_p) } else { dest_p };
-                            self.release_preview();
-                    self.jobs.push(fsutil::spawn_job(*kind, sources.clone(), dest_p, *overwrite, ctx.clone()));
+                            self.start_job(*kind, sources.clone(), dest_p, *overwrite, ctx);
                             self.tab_mut().selected.clear();
                             close = true;
                         }
@@ -2827,7 +2854,9 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(tr("Đổi tên")).clicked() || (enter && r.lost_focus()) {
                             let np = path.with_file_name(name.trim());
-                            if np != *path {
+                            if np != *path && self.path_busy(JobKind::Move, path) {
+                                self.set_status(tf("Bỏ qua {} mục đang được tác vụ khác xử lý", &[&1]));
+                            } else if np != *path {
                                 self.host.close();
                                 self.video.close();
                                 match std::fs::rename(&*path, &np) {
@@ -2867,8 +2896,7 @@ impl App {
                         }
                         if b.clicked() || enter {
                             let k = if *permanent { JobKind::DeleteForever } else { JobKind::Trash };
-                            self.release_preview();
-                    self.jobs.push(fsutil::spawn_job(k, sources.clone(), PathBuf::new(), Overwrite::Skip, ctx.clone()));
+                            self.start_job(k, sources.clone(), PathBuf::new(), Overwrite::Skip, ctx);
                             self.tab_mut().selected.clear();
                             close = true;
                         }
@@ -2889,8 +2917,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(RichText::new(tr("Xóa vĩnh viễn")).color(Color32::from_rgb(200, 60, 60))).clicked() {
                             let src: Vec<PathBuf> = items.iter().map(|(p, _)| p.clone()).collect();
-                            self.release_preview();
-                    self.jobs.push(fsutil::spawn_job(JobKind::DeleteForever, src, PathBuf::new(), Overwrite::Skip, ctx.clone()));
+                            self.start_job(JobKind::DeleteForever, src, PathBuf::new(), Overwrite::Skip, ctx);
                             close = true;
                         }
                         let b = ui.button(tr("Không xóa"));

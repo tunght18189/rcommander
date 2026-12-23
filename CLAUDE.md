@@ -37,8 +37,9 @@ Trả lời người dùng bằng tiếng Việt, ngắn gọn. Repo: `tunght181
   - Dùng `Id::unique` (`Id::new` đã deprecated).
   - `NativeOptions.clipboard_shortcuts = false`, nên Ctrl+C/X/V tự xử lý: với ô chữ dùng `text_edit_clipboard`, với file dùng `platform`.
 - **Preview handler và trình phát video giữ file mở.**
-  - Mọi thao tác xóa/di chuyển/đổi tên phải gọi `release_preview()` trước. Đã gắn sẵn trước mọi `spawn_job`.
+  - Mọi thao tác xóa/di chuyển/đổi tên phải gọi `release_preview()` trước. `App::start_job` đã gọi sẵn: luôn chạy tác vụ file qua hàm này, không gọi thẳng `spawn_job`.
   - Lúc job đang chạy thì không mở lại khung xem trước (`file_job_running`).
+  - `start_job` bỏ qua mục đang được tác vụ khác xử lý (`Job::blocks`); đổi tên kiểm tra bằng `path_busy`.
 - **Không hỏi xác nhận khi sao chép/di chuyển**, chỉ hỏi khi trùng tên file (`confirm_drop` mặc định false).
 - **Không thêm thư viện nặng** nếu chưa hỏi. Không commit `dist/`, `target/`.
 
@@ -56,14 +57,13 @@ Trả lời người dùng bằng tiếng Việt, ngắn gọn. Repo: `tunght181
 5. Theo dõi bằng `gh run watch`.
 
 ## Tiến độ bàn giao hiện tại
-- Bản phát hành mới nhất: v0.7.3 (kéo thả tab). `main` = v0.7.3 cộng thêm phần dọn fmt/clippy và các file hướng dẫn này.
-- **Chưa kiểm trên Windows thật:**
-  - kéo thả tab;
-  - thanh cuộn hoặc vạch đánh dấu khung đang dùng;
-  - xóa file đang mở trong khung xem trước;
-  - xem trước 7z/rar;
-  - chế độ ▶ khi tắt tự phát.
-- **Video:** người dùng xác nhận phát được.
+- Bản phát hành mới nhất: v0.7.4 (sửa xóa/di chuyển file đang xem trước, ghi `crash.log`). Sau đó, chưa phát hành: chặn tác vụ trùng trên cùng một file.
+- **Người dùng đã thử trên Windows (23/12/2026), kết quả khả quan:** kéo thả tab, thanh cuộn/vạch đánh dấu khung, xem trước 7z/rar, chế độ ▶ khi tắt tự phát. Video phát được.
+- **Chưa kiểm trên Windows thật:** chặn tác vụ trùng (mới có unit test).
+- **App tự đóng khi xóa/di chuyển/đổi tên nhanh; file thành chữ thường và không biến mất:** nhiều khả năng do phần mềm bảo mật giám sát hành vi (Trend Micro), không phải do khung xem trước.
+  - Dấu hiệu: thoát với code 0, không có `crash.log`; xem (chỉ đọc) `…\Trend Micro\Client Server Security Agent\Misc\AEGIS_BM.log`.
+  - Cách xử lý: xin người quản trị thêm ngoại lệ, về lâu dài ký số exe. Không sửa app để né. Không chạy thử di chuyển file hàng loạt trên máy có phần mềm này.
+- **Chưa rõ nguyên nhân:** 3 lần crash `0xc0000409` ở 0.7.1/0.7.3 (16–18/12/2026). Nếu lặp lại, xem `crash.log`.
 - **Ý tưởng đã đề xuất, chưa làm:** kéo tab sang khung kia.
 - **Giới hạn đã biết:**
   - Tên trong file zip không theo chuẩn UTF‑8 được đọc theo CP437, nên có thể lỗi dấu.

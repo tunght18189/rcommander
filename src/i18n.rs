@@ -337,6 +337,7 @@ const EN: &[(&str, &str)] = &[
     ("Kéo file ra Explorer / Desktop / ứng dụng khác", "Drag files out to Explorer / Desktop / other apps"),
     ("Sao chép, di chuyển hoặc đính kèm file", "Copy, move or attach the files"),
     ("Đang di chuyển {} mục vào {}", "Moving {} item(s) to {}"),
+    ("Bỏ qua {} mục đang được tác vụ khác xử lý", "Skipped {} item(s) still in use by another operation"),
     ("Đang sao chép {} mục vào {}", "Copying {} item(s) to {}"),
     ("File đã tồn tại", "Files already exist"),
     ("{} mục đã có trong \"{}\":", "{} item(s) already exist in \"{}\":"),

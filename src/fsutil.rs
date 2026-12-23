@@ -371,11 +371,27 @@ pub struct JobState {
 pub struct Job {
     pub kind: JobKind,
     pub title: String,
+    pub sources: Vec<PathBuf>,
     pub state: Mutex<JobState>,
     pub cancel: AtomicBool,
 }
 
+/// Hai đường dẫn trùng nhau, hoặc cái này nằm trong cái kia
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    let (a, b) = (path_key(a), path_key(b));
+    let inside = |x: &str, y: &str| x.strip_prefix(y).is_some_and(|r| r.starts_with(['\\', '/']));
+    a == b || inside(&a, &b) || inside(&b, &a)
+}
+
 impl Job {
+    /// Tác vụ này chưa xong và đang dùng `p`, nên không được chạy thêm `kind` trên `p`.
+    /// Hai lần sao chép cùng một nguồn thì không cản trở nhau.
+    pub fn blocks(&self, kind: JobKind, p: &Path) -> bool {
+        !(self.kind == JobKind::Copy && kind == JobKind::Copy)
+            && !self.state.lock().unwrap().finished
+            && self.sources.iter().any(|s| paths_overlap(s, p))
+    }
+
     pub fn progress(&self) -> f32 {
         let s = self.state.lock().unwrap();
         if s.total_bytes > 0 {
@@ -395,7 +411,8 @@ pub fn spawn_job(kind: JobKind, sources: Vec<PathBuf>, dest: PathBuf, overwrite:
         JobKind::Trash => tf("Xóa vào Thùng rác {} mục", &[&sources.len()]),
         JobKind::DeleteForever => tf("Xóa vĩnh viễn {} mục", &[&sources.len()]),
     };
-    let job = Arc::new(Job { kind, title, state: Mutex::new(JobState::default()), cancel: AtomicBool::new(false) });
+    let job =
+        Arc::new(Job { kind, title, sources: sources.clone(), state: Mutex::new(JobState::default()), cancel: AtomicBool::new(false) });
     let j = job.clone();
     std::thread::spawn(move || {
         run_job(&j, &sources, &dest, overwrite, &ctx);
@@ -680,6 +697,35 @@ mod tests {
         assert_eq!(parent_dir(&p(r"\\nas\Docs\GKF")), Some(p(r"\\nas\Docs\")));
         assert_eq!(parent_dir(&p(r"\\nas\Docs\GKF\2026")), Some(p(r"\\nas\Docs\GKF")));
         assert_eq!(parent_dir(&p(r"\\nas")), None);
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_jobs_blocked() {
+        let d = Path::new("root").join("Dir");
+        let job = |kind| Job {
+            kind,
+            title: String::new(),
+            sources: vec![d.join("a.pdf"), d.join("sub")],
+            state: Mutex::default(),
+            cancel: AtomicBool::new(false),
+        };
+        let mv = job(JobKind::Move);
+        assert!(mv.blocks(JobKind::Move, &d.join("a.pdf")));
+        assert!(mv.blocks(JobKind::Copy, &d.join("a.pdf")));
+        assert!(mv.blocks(JobKind::Trash, &d)); // thư mục chứa file đang xử lý
+        assert!(mv.blocks(JobKind::Trash, &d.join("sub").join("x.txt")));
+        assert!(!mv.blocks(JobKind::Move, &d.join("a.pdf.bak")));
+        assert!(!mv.blocks(JobKind::Move, &d.join("sub2")));
+        let cp = job(JobKind::Copy);
+        assert!(!cp.blocks(JobKind::Copy, &d.join("a.pdf")));
+        assert!(cp.blocks(JobKind::DeleteForever, &d.join("a.pdf")));
+        mv.state.lock().unwrap().finished = true;
+        assert!(!mv.blocks(JobKind::Move, &d.join("a.pdf")));
     }
 }
 

@@ -42,6 +42,9 @@ Trả lời người dùng bằng tiếng Việt, ngắn gọn. Repo: `tunght181
   - `start_job` bỏ qua mục đang được tác vụ khác xử lý (`Job::blocks`); đổi tên cũng là một tác vụ (`JobKind::Rename`).
   - `PreviewHost` chạy COM trong luồng riêng (`Worker`). Luồng giao diện chỉ ghi yêu cầu, không được chờ trình xem (Word bận là treo app); chỉ tác vụ nền mới chờ, qua `releaser().wait()`.
   - Thử khung xem trước thật: `cargo test preview_thread -- --ignored`.
+- **Thao tác nhanh:**
+  - `Action` chạy ở cuối khung hình, còn mũi tên/đánh dấu có tác dụng ngay. Sau một phím lệnh, `handle_keys` để các phím còn lại sang khung hình kế (`key_queue`), nếu không lệnh sẽ nhắm nhầm file.
+  - Tác vụ xong chỉ kéo con trỏ tới file mới khi con trỏ chưa rời mục lúc bắt đầu (`Job::origin`). File đã mất được bỏ khỏi danh sách ngay (`Tab::remove_gone`).
 - **Không hỏi xác nhận khi sao chép/di chuyển**, chỉ hỏi khi trùng tên file (`confirm_drop` mặc định false).
 - **Không thêm thư viện nặng** nếu chưa hỏi. Không commit `dist/`, `target/`.
 
@@ -59,12 +62,13 @@ Trả lời người dùng bằng tiếng Việt, ngắn gọn. Repo: `tunght181
 5. Theo dõi bằng `gh run watch`.
 
 ## Tiến độ bàn giao hiện tại
-- Bản phát hành mới nhất: v0.7.8 (Backspace bấm dồn khi xóa bộ lọc không nhảy ra thư mục cha; chế độ 1 khung không tác động tới khung ẩn). Người dùng đã thử, ổn.
+- Bản phát hành mới nhất: v0.7.9 (thao tác nhanh: phím chạy đúng thứ tự, con trỏ không bị kéo về file cũ, file đã mất biến khỏi danh sách ngay). Bản v0.7.8 người dùng đã thử, ổn.
 - **Người dùng đã thử trên Windows (23/12/2026), kết quả khả quan:** kéo thả tab, thanh cuộn/vạch đánh dấu khung, xem trước 7z/rar, chế độ ▶ khi tắt tự phát, chặn tác vụ trùng. Video phát được.
 - **App tự đóng khi xóa/di chuyển/đổi tên nhanh; file thành chữ thường và không biến mất:** nhiều khả năng do phần mềm bảo mật giám sát hành vi (Trend Micro), không phải do khung xem trước.
   - Dấu hiệu: thoát với code 0, không có `crash.log`; xem (chỉ đọc) `…\Trend Micro\Client Server Security Agent\Misc\AEGIS_BM.log`.
   - Cách xử lý: xin người quản trị thêm ngoại lệ, về lâu dài ký số exe. Không sửa app để né. Không chạy thử di chuyển file hàng loạt trên máy có phần mềm này.
 - **Treo khi đổi tên (0.7.6, 23/12/2026):** Event Log ghi `AppHangXProcB1`, chờ WINWORD.EXE. Đã chuyển khung xem trước và đổi tên khỏi luồng giao diện, phát hành ở v0.7.7, chưa có kết quả thử với file Word thật. Lần treo 14:16:40 cùng ngày lại trùng giây với một mục Trend Micro.
+- **Lỗi khi thao tác nhanh (23/12/2026):** đã sửa phần của app (xem mục Thao tác nhanh), phát hành ở v0.7.9, chưa có kết quả thử của người dùng. Từ v0.7.7 không còn mục treo trong Event Log, nhưng log Trend Micro vẫn có mục về RCommander (14:35–14:45, 16:02, 16:42).
 - **Chưa rõ nguyên nhân:** 3 lần crash `0xc0000409` ở 0.7.1/0.7.3 (16–18/12/2026). Nếu lặp lại, xem `crash.log`.
 - **Ý tưởng đã đề xuất, chưa làm:** kéo tab sang khung kia.
 - **Giới hạn đã biết:**

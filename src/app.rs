@@ -136,7 +136,12 @@ enum Action {
     ToggleSinglePanel,
     Search(String),
     GoToContaining(PathBuf),
-    SelectCreated(Vec<PathBuf>),
+    /// Đưa con trỏ tới các mục vừa tạo. `follow` = false: người dùng đã đi tiếp, giữ nguyên con trỏ
+    /// và đánh dấu của khung đang dùng
+    SelectCreated {
+        paths: Vec<PathBuf>,
+        follow: bool,
+    },
     QuickIcon(usize, Option<String>),
     ColWidths([f32; 3]),
 }
@@ -225,6 +230,10 @@ pub struct App {
     viewer_open: bool,
     status: Option<(String, Instant)>,
     job_errors: Option<Vec<String>>,
+    /// Phím bấm dồn trong cùng khung hình, đứng sau một phím lệnh: xử lý ở khung hình kế
+    key_queue: Vec<(Key, Modifiers, bool)>,
+    /// Mục không vào Thùng rác được, chờ hỏi khi hộp thoại đang mở đóng lại
+    not_recycled: Vec<(PathBuf, String)>,
     preview_w: f32,
     icons: IconCache,
     host: PreviewHost,
@@ -323,6 +332,8 @@ impl App {
             viewer_open: false,
             status: None,
             job_errors: None,
+            key_queue: Vec::new(),
+            not_recycled: Vec::new(),
             preview_w: 0.0,
             icons: IconCache::new(&ctx),
             host: PreviewHost::new(),
@@ -430,6 +441,7 @@ impl App {
     // Bàn phím
 
     fn handle_keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let mut events = std::mem::take(&mut self.key_queue);
         if ctx.text_edit_focused() {
             text_edit_clipboard(ctx);
             return;
@@ -437,7 +449,6 @@ impl App {
         if self.dialog.is_some() || ctx.any_popup_open() {
             return;
         }
-        let mut events = Vec::new();
         ctx.input_mut(|i| {
             let shift_down = i.modifiers.shift;
 
@@ -465,7 +476,9 @@ impl App {
         let texts: Vec<String> =
             ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect());
         let hidden = self.cfg.show_hidden;
-        for (key, m, repeat) in events {
+        let queued = actions.len();
+        let mut events = events.into_iter();
+        while let Some((key, m, repeat)) = events.next() {
             if key != Key::Backspace {
                 self.bs_guard = BackspaceGuard::default();
             }
@@ -620,6 +633,15 @@ impl App {
                     }
                 }
                 _ => {}
+            }
+            // Lệnh chỉ chạy ở cuối khung hình, còn phím mũi tên / đánh dấu có tác dụng ngay. Để các phím
+            // sau lại khung hình kế, nếu không "F6 rồi ↓" bấm nhanh sẽ di chuyển nhầm file kế tiếp.
+            if actions.len() > queued {
+                self.key_queue = events.collect();
+                if !self.key_queue.is_empty() {
+                    ctx.request_repaint();
+                }
+                return;
             }
         }
         let _ = hidden;
@@ -1024,7 +1046,7 @@ impl App {
                     self.navigate(p, parent.to_path_buf(), Some(name), ctx);
                 }
             }
-            Action::SelectCreated(paths) => {
+            Action::SelectCreated { paths, follow } => {
                 let Some(dir) = paths[0].parent().map(path_key) else { return };
                 for (i, panel) in self.panels.iter_mut().enumerate() {
                     if self.cfg.single_panel && i != self.active {
@@ -1032,6 +1054,10 @@ impl App {
                     }
                     let tab = panel.tab_mut();
                     if tab.search.is_none() && path_key(&tab.path) == dir {
+                        if i == self.active && !follow {
+                            tab.reload(hidden, ctx);
+                            continue;
+                        }
                         if paths.len() > 1 {
                             tab.selected = paths.iter().map(|p| path_key(p)).collect();
                         }
@@ -1717,14 +1743,30 @@ impl App {
     fn fkey_bar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
         // tiến trình các tác vụ nền
         let mut remove = Vec::new();
+        let at = self.tab().current().map(|e| e.path.clone());
         for (i, j) in self.jobs.iter().enumerate() {
             let st = j.state.lock().unwrap();
             if st.finished {
                 if !st.errors.is_empty() {
-                    self.job_errors = Some(st.errors.clone());
+                    // nhiều tác vụ xong sát nhau: gộp lỗi, không để lỗi sau che lỗi trước
+                    self.job_errors.get_or_insert_default().extend(st.errors.iter().cloned());
                 }
                 if !st.not_recycled.is_empty() {
-                    self.dialog = Some(Dialog::NotRecycled { items: st.not_recycled.clone() });
+                    self.not_recycled.extend(st.not_recycled.iter().cloned());
+                }
+                // cập nhật danh sách ngay, không đợi đọc lại thư mục
+                let gone: std::collections::HashSet<String> = st.gone.iter().map(|p| path_key(p)).collect();
+                for (k, panel) in self.panels.iter_mut().enumerate() {
+                    if self.cfg.single_panel && k != self.active {
+                        continue;
+                    }
+                    let tab = panel.tab_mut();
+                    tab.remove_gone(&gone);
+                    if j.kind == JobKind::Rename
+                        && let (Some(from), Some(to)) = (j.sources.first(), st.created.first())
+                    {
+                        tab.apply_rename(from, to);
+                    }
                 }
                 // đổi tên xong: giữ màu đánh dấu
                 if j.kind == JobKind::Rename
@@ -1735,7 +1777,7 @@ impl App {
                     self.dirty = true;
                 }
                 if matches!(j.kind, JobKind::Copy | JobKind::Move | JobKind::Rename) && !st.created.is_empty() {
-                    acts.push(Action::SelectCreated(st.created.clone()));
+                    acts.push(Action::SelectCreated { paths: st.created.clone(), follow: at == j.origin });
                 }
                 remove.push(i);
                 continue;
@@ -1761,6 +1803,10 @@ impl App {
                 self.jobs.remove(i);
             }
             acts.push(Action::Refresh);
+        }
+        // không chen ngang hộp thoại đang mở (vd: đang gõ tên mới)
+        if self.dialog.is_none() && !self.not_recycled.is_empty() {
+            self.dialog = Some(Dialog::NotRecycled { items: std::mem::take(&mut self.not_recycled) });
         }
         if let Some(errs) = self.job_errors.clone() {
             let n = errs.len();
@@ -2030,7 +2076,8 @@ impl App {
         if n > 0 {
             self.release_preview();
             let rel = self.host.releaser();
-            self.jobs.push(fsutil::spawn_job(kind, free, dest, ow, ctx.clone(), move || {
+            let origin = self.tab().current().map(|e| e.path.clone());
+            self.jobs.push(fsutil::spawn_job(kind, free, dest, ow, ctx.clone(), origin, move || {
                 // trình xem bị treo thì vẫn làm tiếp: file thường đã được đọc vào RAM, không bị giữ
                 if kind != JobKind::Copy {
                     rel.wait(std::time::Duration::from_secs(3));

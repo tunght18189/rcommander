@@ -213,6 +213,9 @@ impl Tab {
             self.start_search(show_hidden, ctx);
             return;
         }
+        // ghi mốc thời gian trước khi đọc: thư mục đổi trong lúc đọc thì lần kiểm tra sau sẽ đọc lại
+        // (ghi sau khi đọc thì thay đổi đó bị bỏ sót, danh sách giữ file đã mất)
+        self.last_mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         let (tx, rx) = channel();
         let p = self.path.clone();
         let ctx = ctx.clone();
@@ -222,7 +225,6 @@ impl Tab {
             ctx.request_repaint();
         });
         self.loading = Some(rx);
-        self.last_mtime = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         self.last_check = Instant::now();
     }
 
@@ -369,6 +371,37 @@ impl Tab {
         let target = self.focus_after_load.take().or(keep);
         self.rebuild_view(target.as_deref());
         true
+    }
+
+    /// Bỏ ngay các mục vừa bị xóa / chuyển đi, không đợi đọc lại thư mục, để lệnh bấm tiếp theo
+    /// không nhắm vào file đã mất. Con trỏ đứng yên, hoặc sang mục còn lại kế tiếp nếu mục của nó đã mất.
+    pub fn remove_gone(&mut self, gone: &HashSet<String>) {
+        let is_gone = |e: &Entry| !e.is_parent && gone.contains(&path_key(&e.path));
+        if !self.entries.iter().any(is_gone) {
+            return;
+        }
+        let c = self.cursor.min(self.view.len());
+        let (before, after) = self.view.split_at(c);
+        let keep = after.iter().chain(before.iter().rev()).map(|&i| &self.entries[i]).find(|e| !is_gone(e)).map(|e| e.path.clone());
+        self.entries.retain(|e| !is_gone(e));
+        self.selected.retain(|k| !gone.contains(k));
+        self.anchor = None;
+        self.rebuild_view(None);
+        if let Some(pos) = keep.and_then(|k| self.view.iter().position(|&i| self.entries[i].path == k)) {
+            self.cursor = pos;
+        }
+    }
+
+    /// Cập nhật tên ngay sau khi đổi tên xong (thứ tự sẽ đúng lại khi đọc lại thư mục)
+    pub fn apply_rename(&mut self, from: &Path, to: &Path) {
+        let k = path_key(from);
+        if let Some(e) = self.entries.iter_mut().find(|e| !e.is_parent && path_key(&e.path) == k) {
+            e.name = fsutil::file_name(to);
+            e.path = to.to_path_buf();
+            if self.selected.remove(&k) {
+                self.selected.insert(path_key(to));
+            }
+        }
     }
 
     pub fn sort_entries(&mut self) {
@@ -671,6 +704,73 @@ impl Panel {
     }
     pub fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
+    }
+}
+
+#[cfg(test)]
+mod fast_ops_tests {
+    use super::*;
+
+    fn tab(names: &[&str]) -> Tab {
+        let dir = Path::new("root");
+        let mut t = Tab::new(dir.to_path_buf());
+        t.entries = names
+            .iter()
+            .map(|n| Entry {
+                name: n.to_string(),
+                path: if *n == ".." { PathBuf::new() } else { dir.join(n) },
+                is_dir: *n == "..",
+                is_parent: *n == "..",
+                size: 0,
+                modified: None,
+                ext: String::new(),
+                hidden: false,
+            })
+            .collect();
+        t.rebuild_view(None);
+        t
+    }
+
+    fn gone(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|n| path_key(&Path::new("root").join(n))).collect()
+    }
+
+    #[test]
+    fn cursor_after_remove() {
+        let cur = |t: &Tab| t.current().unwrap().name.clone();
+        let all = ["..", "a", "b", "c", "d"];
+        // người dùng đã sang "c" trong lúc "a" đang được chuyển đi: con trỏ vẫn ở "c"
+        let mut t = tab(&all);
+        t.cursor = 3;
+        t.remove_gone(&gone(&["a"]));
+        assert_eq!(cur(&t), "c");
+        // mục dưới con trỏ mất: sang mục còn lại kế tiếp
+        let mut t = tab(&all);
+        t.cursor = 2;
+        t.selected = gone(&["b", "c", "d"]);
+        t.remove_gone(&gone(&["b", "c"]));
+        assert_eq!(cur(&t), "d");
+        assert_eq!(t.selected, gone(&["d"]));
+        // mất các mục cuối: lùi lên trên
+        let mut t = tab(&all);
+        t.cursor = 4;
+        t.remove_gone(&gone(&["c", "d"]));
+        assert_eq!(cur(&t), "b");
+        // mất hết: còn ".."
+        let mut t = tab(&all);
+        t.cursor = 1;
+        t.remove_gone(&gone(&["a", "b", "c", "d"]));
+        assert_eq!(cur(&t), "..");
+    }
+
+    #[test]
+    fn rename_in_place() {
+        let mut t = tab(&["..", "a", "b"]);
+        t.cursor = 1;
+        t.selected = gone(&["a"]);
+        t.apply_rename(&Path::new("root").join("a"), &Path::new("root").join("z"));
+        assert_eq!(t.current().unwrap().name, "z");
+        assert_eq!(t.targets(), vec![Path::new("root").join("z")]);
     }
 }
 

@@ -365,6 +365,8 @@ pub struct JobState {
     pub errors: Vec<String>,
     /// Các file/thư mục được tạo ở cấp trên cùng của đích (để chọn chúng sau khi chép xong)
     pub created: Vec<PathBuf>,
+    /// Các nguồn không còn ở chỗ cũ sau khi xóa / di chuyển
+    pub gone: Vec<PathBuf>,
     /// Các mục không đưa vào Thùng rác được (quá lớn so với Thùng rác của ổ, ổ không có Thùng rác…)
     /// kèm lý do – sẽ hỏi người dùng có xóa vĩnh viễn không, giống Explorer
     pub not_recycled: Vec<(PathBuf, String)>,
@@ -376,6 +378,8 @@ pub struct Job {
     pub sources: Vec<PathBuf>,
     pub state: Mutex<JobState>,
     pub cancel: AtomicBool,
+    /// Mục dưới con trỏ lúc bắt đầu: xong việc mà con trỏ đã sang mục khác thì không kéo nó về
+    pub origin: Option<PathBuf>,
 }
 
 /// Hai đường dẫn trùng nhau, hoặc cái này nằm trong cái kia
@@ -413,6 +417,7 @@ pub fn spawn_job(
     dest: PathBuf,
     overwrite: Overwrite,
     ctx: egui::Context,
+    origin: Option<PathBuf>,
     before: impl FnOnce() + Send + 'static,
 ) -> Arc<Job> {
     let title = match kind {
@@ -422,13 +427,20 @@ pub fn spawn_job(
         JobKind::Trash => tf("Xóa vào Thùng rác {} mục", &[&sources.len()]),
         JobKind::DeleteForever => tf("Xóa vĩnh viễn {} mục", &[&sources.len()]),
     };
-    let job =
-        Arc::new(Job { kind, title, sources: sources.clone(), state: Mutex::new(JobState::default()), cancel: AtomicBool::new(false) });
+    let job = Arc::new(Job { kind, title, sources: sources.clone(), state: Mutex::default(), cancel: AtomicBool::new(false), origin });
     let j = job.clone();
     std::thread::spawn(move || {
         before();
         run_job(&j, &sources, &dest, overwrite, &ctx);
-        j.state.lock().unwrap().finished = true;
+        let gone = match kind {
+            JobKind::Copy | JobKind::Rename => Vec::new(),
+            _ => sources.into_iter().filter(|s| fs::symlink_metadata(s).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)).collect(),
+        };
+        {
+            let mut st = j.state.lock().unwrap();
+            st.gone = gone;
+            st.finished = true;
+        }
         ctx.request_repaint();
     });
     job
@@ -762,6 +774,7 @@ mod job_tests {
             sources: vec![d.join("a.pdf"), d.join("sub")],
             state: Mutex::default(),
             cancel: AtomicBool::new(false),
+            origin: None,
         };
         let mv = job(JobKind::Move);
         assert!(mv.blocks(JobKind::Move, &d.join("a.pdf")));
@@ -817,6 +830,7 @@ mod rename_tests {
             sources: vec![a.clone()],
             state: Mutex::default(),
             cancel: AtomicBool::new(false),
+            origin: None,
         };
         run_job(&job, std::slice::from_ref(&a), &to, Overwrite::Skip, &egui::Context::default());
         drop(hold);

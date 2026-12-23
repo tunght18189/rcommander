@@ -4,7 +4,7 @@ use crate::colorpick;
 use crate::config::{self, Config, OpenWithApp, PALETTE, QuickItem, QuickKind, Rgb};
 use crate::fsutil::{self, Job, JobKind, Overwrite, SizeCache, fmt_size, path_key};
 use crate::i18n::{t as tr, tf};
-use crate::panel::{Panel, SortKey, Tab, normalize};
+use crate::panel::{BackspaceGuard, Panel, SortKey, Tab, normalize};
 use crate::platform;
 use crate::preview::{self, Previewer};
 use crate::winshell::{self, IconCache, PreviewHost};
@@ -257,6 +257,8 @@ pub struct App {
     /// tiêu đề cửa sổ hiện tại (hiện trên taskbar)
     win_title: String,
     preview_action: Option<preview::PreviewAction>,
+    /// chặn Backspace thừa ngay sau khi xóa hết chữ trong ô lọc
+    bs_guard: BackspaceGuard,
 }
 
 fn c32(c: Rgb) -> Color32 {
@@ -345,6 +347,7 @@ impl App {
             theme_preview: Default::default(),
             win_title: String::new(),
             preview_action: None,
+            bs_guard: BackspaceGuard::default(),
             cfg,
         }
     }
@@ -357,6 +360,14 @@ impl App {
     }
     fn other(&self) -> usize {
         1 - self.active
+    }
+
+    /// Chế độ 1 khung: khung ẩn coi như không có. Trả về true (kèm thông báo) nếu lệnh cần khung kia.
+    fn no_other_panel(&mut self) -> bool {
+        if self.cfg.single_panel {
+            self.set_status(tr("Đang ở chế độ 1 khung: bật lại 2 khung (Ctrl+F9) để dùng lệnh này"));
+        }
+        self.cfg.single_panel
     }
 
     fn set_status(&mut self, s: impl Into<String>) {
@@ -394,8 +405,11 @@ impl App {
 
     fn refresh_all(&mut self, ctx: &egui::Context) {
         let h = self.cfg.show_hidden;
-        for p in self.panels.iter_mut() {
-            p.tab_mut().reload(h, ctx);
+        for (i, p) in self.panels.iter_mut().enumerate() {
+            // khung đang ẩn: để yên, sẽ đọc lại khi bật 2 khung
+            if !self.cfg.single_panel || i == self.active {
+                p.tab_mut().reload(h, ctx);
+            }
         }
         self.tree.children.clear();
     }
@@ -430,19 +444,19 @@ impl App {
             i.events.retain(|e| match e {
                 // egui đổi Ctrl+C / Ctrl+X / Ctrl+V thành sự kiện riêng: bắt lại để chép/cắt/dán file
                 egui::Event::Copy => {
-                    events.push((Key::C, if shift_down { Modifiers::CTRL | Modifiers::SHIFT } else { Modifiers::CTRL }));
+                    events.push((Key::C, if shift_down { Modifiers::CTRL | Modifiers::SHIFT } else { Modifiers::CTRL }, false));
                     false
                 }
                 egui::Event::Cut => {
-                    events.push((Key::X, Modifiers::CTRL));
+                    events.push((Key::X, Modifiers::CTRL, false));
                     false
                 }
                 egui::Event::Paste(_) => {
-                    events.push((Key::V, Modifiers::CTRL));
+                    events.push((Key::V, Modifiers::CTRL, false));
                     false
                 }
-                egui::Event::Key { key, pressed: true, modifiers, .. } if is_our_key(*key, *modifiers) => {
-                    events.push((*key, *modifiers));
+                egui::Event::Key { key, pressed: true, modifiers, repeat, .. } if is_our_key(*key, *modifiers) => {
+                    events.push((*key, *modifiers, *repeat));
                     false
                 }
                 _ => true,
@@ -451,7 +465,10 @@ impl App {
         let texts: Vec<String> =
             ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect());
         let hidden = self.cfg.show_hidden;
-        for (key, m) in events {
+        for (key, m, repeat) in events {
+            if key != Key::Backspace {
+                self.bs_guard = BackspaceGuard::default();
+            }
             let ctrl = m.ctrl || m.command;
             let shift = m.shift;
             let alt = m.alt;
@@ -489,8 +506,13 @@ impl App {
                 (Key::Enter, false, false, true) => actions.push(Action::Properties),
                 (Key::Backspace, false, false, false) if !tab.filter.is_empty() => {
                     tab.filter.pop();
+                    if tab.filter.is_empty() {
+                        self.bs_guard.arm(Instant::now());
+                    }
                     tab.rebuild_view(None);
                 }
+                // vừa xóa hết chữ lọc mà vẫn đang bấm dồn / giữ phím: không nhảy ra thư mục cha
+                (Key::Backspace, false, false, false) if self.bs_guard.swallow(repeat, Instant::now()) => {}
                 (Key::Backspace, false, false, false) | (Key::PageUp, true, false, false) => actions.push(Action::Up(self.active)),
                 (Key::Enter, true, false, false) => {
                     if let Some(e) = tab.current()
@@ -506,7 +528,11 @@ impl App {
                 }
                 (Key::ArrowLeft, false, false, true) => actions.push(Action::History(self.active, -1)),
                 (Key::ArrowRight, false, false, true) => actions.push(Action::History(self.active, 1)),
-                (Key::Tab, false, false, false) => actions.push(Action::SetActive(self.other())),
+                (Key::Tab, false, false, false) => {
+                    if !self.no_other_panel() {
+                        actions.push(Action::SetActive(self.other()));
+                    }
+                }
                 (Key::Tab, true, s, false) => {
                     let p = &mut self.panels[self.active];
                     let n = p.tabs.len();
@@ -694,6 +720,9 @@ impl App {
                 self.dirty = true;
             }
             Action::NavigateOther(path) => {
+                if self.no_other_panel() {
+                    return;
+                }
                 let o = self.other();
                 self.navigate(o, path, None, ctx);
             }
@@ -887,7 +916,9 @@ impl App {
                     return;
                 }
                 let kind = if matches!(a, Action::Copy) { JobKind::Copy } else { JobKind::Move };
-                let other_path = self.panels[self.other()].tab().path.clone();
+                // chế độ 1 khung: không dùng thư mục của khung ẩn, mở hộp thoại để nhập nơi đến
+                let target = if self.cfg.single_panel { self.active } else { self.other() };
+                let other_path = self.panels[target].tab().path.clone();
                 let same_dir = path_key(&other_path) == path_key(&self.tab().path);
                 // không hỏi: chép ngay sang khung kia, chỉ hỏi khi có file trùng
                 if !self.cfg.confirm_drop && !same_dir {
@@ -896,7 +927,7 @@ impl App {
                 }
                 let mut dest = other_path.display().to_string();
                 if same_dir && sources.len() == 1 {
-                    // 2 khung cùng thư mục: gợi ý tên mới (sao chép thành / đổi tên)
+                    // cùng thư mục (hoặc chế độ 1 khung): gợi ý tên mới (sao chép thành / đổi tên)
                     dest = sources[0].display().to_string();
                 }
                 self.open_dialog(Dialog::CopyMove { kind, sources, dest, overwrite: Overwrite::Skip, from_drop: !same_dir });
@@ -995,7 +1026,10 @@ impl App {
             }
             Action::SelectCreated(paths) => {
                 let Some(dir) = paths[0].parent().map(path_key) else { return };
-                for panel in self.panels.iter_mut() {
+                for (i, panel) in self.panels.iter_mut().enumerate() {
+                    if self.cfg.single_panel && i != self.active {
+                        continue;
+                    }
                     let tab = panel.tab_mut();
                     if tab.search.is_none() && path_key(&tab.path) == dir {
                         if paths.len() > 1 {
@@ -1079,11 +1113,17 @@ impl App {
                 }
             }
             Action::SwapPanels => {
+                if self.no_other_panel() {
+                    return;
+                }
                 let [a, b] = &mut self.panels;
                 std::mem::swap(a, b);
                 self.dirty = true;
             }
             Action::Equalize => {
+                if self.no_other_panel() {
+                    return;
+                }
                 let p = self.tab().path.clone();
                 let o = self.other();
                 self.navigate(o, p, None, ctx);
@@ -1133,6 +1173,12 @@ impl App {
             }
             Action::ToggleSinglePanel => {
                 self.cfg.single_panel = !self.cfg.single_panel;
+                // khung kia hiện lại: đọc lại vì lúc ẩn không được làm mới
+                let o = self.other();
+                let tab = self.panels[o].tab_mut();
+                if !self.cfg.single_panel && tab.search.is_none() {
+                    tab.reload(hidden, ctx);
+                }
                 self.dirty = true;
             }
             Action::ToggleTree => {
@@ -1443,8 +1489,9 @@ impl App {
                 if ui.checkbox(&mut self.cfg.show_preview, tr("Khung xem trước  (Ctrl+Q)")).changed() {
                     acts.push(Action::Dirty);
                 }
-                if ui.checkbox(&mut self.cfg.single_panel, tr("Chỉ 1 khung duyệt file  (Ctrl+F9)")).changed() {
-                    acts.push(Action::Dirty);
+                let mut single = self.cfg.single_panel;
+                if ui.checkbox(&mut single, tr("Chỉ 1 khung duyệt file  (Ctrl+F9)")).changed() {
+                    acts.push(Action::ToggleSinglePanel);
                 }
                 if ui.checkbox(&mut self.cfg.show_icons, tr("Icon file theo Windows")).changed() {
                     acts.push(Action::Dirty);
@@ -1469,10 +1516,10 @@ impl App {
                     }
                 });
                 ui.separator();
-                if ui.add(egui::Button::new(tr("Đổi chỗ 2 khung")).shortcut_text("Ctrl+U")).clicked() {
+                if ui.add_enabled(!single, egui::Button::new(tr("Đổi chỗ 2 khung")).shortcut_text("Ctrl+U")).clicked() {
                     acts.push(Action::SwapPanels);
                 }
-                if ui.add(egui::Button::new(tr("Khung kia = khung này")).shortcut_text("Ctrl+=")).clicked() {
+                if ui.add_enabled(!single, egui::Button::new(tr("Khung kia = khung này")).shortcut_text("Ctrl+=")).clicked() {
                     acts.push(Action::Equalize);
                 }
                 if ui.add(egui::Button::new(tr("Làm mới")).shortcut_text("Ctrl+R")).clicked() {
@@ -1529,7 +1576,7 @@ impl App {
             }
             if ui
                 .selectable_label(self.cfg.single_panel, format!("▭ {}", tr("1 khung")))
-                .on_hover_text(tr("Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Tab để chuyển sang khung kia (Ctrl+F9)"))
+                .on_hover_text(tr("Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Khung kia được giữ nguyên tới khi bật lại (Ctrl+F9)"))
                 .clicked()
             {
                 acts.push(Action::ToggleSinglePanel);
@@ -1888,7 +1935,7 @@ impl App {
             if ui.button(tr("Mở trong tab mới")).clicked() {
                 acts.push(Action::NavigateNewTab { p: self.active, path: path.to_path_buf() });
             }
-            if ui.button(tr("Mở ở khung kia")).clicked() {
+            if !self.cfg.single_panel && ui.button(tr("Mở ở khung kia")).clicked() {
                 acts.push(Action::NavigateOther(path.to_path_buf()));
             }
             if ui.button(tr("Mở trong Explorer")).clicked() {
@@ -1916,7 +1963,7 @@ impl App {
 
     fn panels_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
         let avail = ui.available_rect_before_wrap();
-        // chế độ 1 khung: chỉ khung đang dùng, cao hết chiều dọc (Tab vẫn chuyển sang khung kia)
+        // chế độ 1 khung: chỉ khung đang dùng, cao hết chiều dọc; khung ẩn không bị lệnh nào tác động
         if self.cfg.single_panel {
             let p = self.active;
             self.panel_rects[1 - p] = Rect::NOTHING;
@@ -2706,6 +2753,9 @@ impl App {
                     }
                     if r.changed() {
                         filter_changed = true;
+                        if tab.filter.is_empty() && ui.input(|i| i.key_pressed(Key::Backspace)) {
+                            self.bs_guard.arm(Instant::now());
+                        }
                     }
                     if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
                         filter_clear = true;
@@ -3359,7 +3409,9 @@ impl App {
         let single_dir = files.len() == 1 && files[0].is_dir();
         if single_dir {
             out.push(add(&mut table, tr("Mở trong tab mới").into(), Action::NavigateNewTab { p: self.active, path: files[0].clone() }));
-            out.push(add(&mut table, tr("Mở ở khung kia").into(), Action::NavigateOther(files[0].clone())));
+            if !self.cfg.single_panel {
+                out.push(add(&mut table, tr("Mở ở khung kia").into(), Action::NavigateOther(files[0].clone())));
+            }
         }
         // ứng dụng
         let ext = files[0].extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -3390,8 +3442,13 @@ impl App {
         hl.push(M::Separator);
         hl.push(add(&mut table, format!("{}\tCtrl+0", tr("Bỏ tô màu")), Action::Highlight(None)));
         out.push(M::Sub { text: tr("Tô màu đánh dấu").into(), items: hl });
-        out.push(add(&mut table, format!("{}\tF5", tr("Sao chép sang khung kia")), Action::Copy));
-        out.push(add(&mut table, format!("{}\tF6", tr("Di chuyển sang khung kia")), Action::Move));
+        let (copy, mv) = if self.cfg.single_panel {
+            (tr("Sao chép tới…"), tr("Di chuyển tới…"))
+        } else {
+            (tr("Sao chép sang khung kia"), tr("Di chuyển sang khung kia"))
+        };
+        out.push(add(&mut table, format!("{copy}\tF5"), Action::Copy));
+        out.push(add(&mut table, format!("{mv}\tF6"), Action::Move));
         out.push(add(&mut table, format!("{}\tCtrl+Shift+C", tr("Chép đường dẫn")), Action::CopyPathText));
         (out, table)
     }
@@ -3539,11 +3596,13 @@ impl eframe::App for App {
         let _ = &frame;
 
         // thăm dò kết quả nền
-        for p in self.panels.iter_mut() {
+        for (i, p) in self.panels.iter_mut().enumerate() {
             for t in p.tabs.iter_mut() {
                 t.poll();
             }
-            p.tab_mut().auto_refresh(hidden, &ctx);
+            if !self.cfg.single_panel || i == self.active {
+                p.tab_mut().auto_refresh(hidden, &ctx);
+            }
         }
         self.pv.poll(&ctx);
         self.icons.enabled = self.cfg.show_icons && cfg!(windows);
@@ -3997,7 +4056,7 @@ fn file_context_menu(ui: &mut egui::Ui, p: usize, e: &fsutil::Entry, cfg: &Confi
             acts.push(Action::NavigateNewTab { p, path: e.path.clone() });
             ui.close();
         }
-        if ui.add(egui::Button::new(tr("Mở ở khung kia")).shortcut_text("Ctrl+O")).clicked() {
+        if !cfg.single_panel && ui.add(egui::Button::new(tr("Mở ở khung kia")).shortcut_text("Ctrl+O")).clicked() {
             acts.push(Action::NavigateOther(e.path.clone()));
             ui.close();
         }

@@ -8,7 +8,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
+
+/// Bấm dồn hoặc giữ Backspace để xóa bộ lọc: các lần bấm thừa sau ký tự cuối không được hiểu là
+/// "lên thư mục cha". Phải ngừng bấm một lúc thì Backspace mới có tác dụng đó trở lại.
+#[derive(Default)]
+pub struct BackspaceGuard(Option<Instant>);
+
+impl BackspaceGuard {
+    const PAUSE: Duration = Duration::from_millis(700);
+
+    /// Vừa xóa ký tự lọc cuối cùng
+    pub fn arm(&mut self, now: Instant) {
+        self.0 = Some(now);
+    }
+
+    /// true = bỏ qua lần Backspace này. `repeat`: phím đang được giữ (hệ điều hành tự lặp).
+    pub fn swallow(&mut self, repeat: bool, now: Instant) -> bool {
+        let Some(last) = self.0 else { return false };
+        let skip = repeat || now.duration_since(last) < Self::PAUSE;
+        self.0 = skip.then_some(now);
+        skip
+    }
+}
 
 /// Tin nhắn từ luồng tìm kiếm
 pub enum SearchMsg {
@@ -649,5 +671,28 @@ impl Panel {
     }
     pub fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
+    }
+}
+
+#[cfg(test)]
+mod backspace_tests {
+    use super::*;
+
+    #[test]
+    fn backspace_guard() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut g = BackspaceGuard::default();
+        assert!(!g.swallow(false, t), "không lọc: Backspace lên thư mục cha ngay");
+        g.arm(t);
+        // bấm dồn: mỗi lần bấm thừa lại tính giờ từ đầu
+        assert!(g.swallow(false, at(300)));
+        assert!(g.swallow(false, at(900)));
+        // ngừng rồi bấm lại: hoạt động bình thường, kể cả khi giữ phím sau đó
+        assert!(!g.swallow(false, at(1700)));
+        assert!(!g.swallow(true, at(1750)));
+        // giữ phím: độ trễ trước khi lặp có thể dài hơn PAUSE
+        g.arm(t);
+        assert!(g.swallow(true, at(1000)));
     }
 }

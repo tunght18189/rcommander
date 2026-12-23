@@ -44,7 +44,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Thanh cuộn danh sách file** luôn hiện, hình chữ nhật, dễ thấy đang ở đâu khi lăn chuột. Trong Cài đặt → Chung có thể đổi độ rộng (2–20px), chọn màu riêng, hoặc chỉ hiện khi rê chuột.
 - **Kéo thả tab** để đổi thứ tự: vạch màu chỉ chỗ sẽ thả; kéo ra ngoài thanh tab rồi thả để hủy.
 - **Chế độ 1 khung**: nút **▭ 1 khung** trên thanh công cụ, menu Hiển thị hoặc **Ctrl+F9**. Khi bật, chỉ hiện khung đang dùng và kéo dài từ trên xuống dưới; khung xem trước và cây thư mục giữ nguyên chỗ cũ.
-  Phím Tab vẫn chuyển qua lại giữa hai khung, và F5/F6 vẫn sao chép/di chuyển sang khung đang ẩn.
+  Khung đang ẩn được giữ nguyên, không lệnh nào tác động tới nó cho đến khi bật lại 2 khung: F5/F6 mở hộp thoại để nhập nơi đến; Tab, Ctrl+U, Ctrl+=, Ctrl+O tạm không dùng.
 - **PDF, Word, Excel, PowerPoint, email Outlook…** được xem bằng chính trình xem trước của Windows (giống khung Preview của File Explorer).
   Các trình xem này do phần mềm đã cài trên máy cung cấp: Office cho file Office; Edge, Adobe Reader hoặc Foxit cho PDF.
   Nếu loại file nào Explorer xem được thì RCommander cũng xem được. Có thể tắt trong Cài đặt › Chung.
@@ -106,7 +106,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Dán file từ Remote Desktop**: Ctrl+V hoặc "Dán" nhận được cả file chép từ Remote Desktop và các "file ảo" khác. Trường hợp này RCommander dùng chính lệnh Paste của Windows.
 - Ctrl+C / Ctrl+X / Ctrl+V dùng chung clipboard với Windows Explorer. Alt+Enter mở Properties.
 - **Lọc khi gõ**: đang ở trong thư mục mà gõ chữ thì danh sách chỉ còn các mục có chứa chuỗi đó. Ô lọc hiện ở thanh trạng thái phía dưới khung, kèm số mục khớp.
-  Backspace xóa bớt ký tự, Esc hoặc nút ✖ để bỏ lọc. Dùng được ký tự đại diện (`*.pdf`) và nhiều mẫu cách nhau bởi `;` (`*.doc*;*.xls*`). Ctrl+F mở ô lọc.
+  Backspace xóa bớt ký tự (xóa hết rồi mà còn bấm dồn thì không bị nhảy ra thư mục cha; ngừng khoảng 0,7 giây rồi bấm lại mới lên), Esc hoặc nút ✖ để bỏ lọc. Dùng được ký tự đại diện (`*.pdf`) và nhiều mẫu cách nhau bởi `;` (`*.doc*;*.xls*`). Ctrl+F mở ô lọc.
 - **Tìm kiếm**: ô tìm kiếm riêng trên thanh công cụ. Bấm vào ô hoặc nhấn Alt+F7 / Ctrl+Shift+F, gõ rồi nhấn Enter.
   Chương trình tìm theo tên trong thư mục hiện tại và mọi thư mục con, chạy nền. Kết quả hiện trong một tab 🔍 riêng.
   Trong tab kết quả: Enter mở file, Ctrl+Enter tới thư mục chứa file, Backspace thoát về thư mục.

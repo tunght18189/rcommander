@@ -536,9 +536,15 @@ const EN: &[(&str, &str)] = &[
     ),
     ("1 khung", "1 panel"),
     (
-        "Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Tab để chuyển sang khung kia (Ctrl+F9)",
-        "Show only one file panel, full height. Tab switches to the other panel (Ctrl+F9)",
+        "Chỉ hiện 1 khung duyệt file, cao hết chiều dọc. Khung kia được giữ nguyên tới khi bật lại (Ctrl+F9)",
+        "Show only one file panel, full height. The other panel is left untouched until you turn it back on (Ctrl+F9)",
     ),
+    (
+        "Đang ở chế độ 1 khung: bật lại 2 khung (Ctrl+F9) để dùng lệnh này",
+        "Single panel mode: switch back to two panels (Ctrl+F9) to use this command",
+    ),
+    ("Sao chép tới…", "Copy to…"),
+    ("Di chuyển tới…", "Move to…"),
     ("Chỉ 1 khung duyệt file  (Ctrl+F9)", "Single file panel  (Ctrl+F9)"),
     ("1 khung / 2 khung duyệt file", "Single / dual file panels"),
 ];

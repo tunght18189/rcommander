@@ -341,6 +341,8 @@ pub fn spawn_dir_size(p: PathBuf, cache: SizeCache, ctx: egui::Context) {
 pub enum JobKind {
     Copy,
     Move,
+    /// Đổi tên 1 mục; đích là đường dẫn mới
+    Rename,
     Trash,
     DeleteForever,
 }
@@ -404,10 +406,19 @@ impl Job {
     }
 }
 
-pub fn spawn_job(kind: JobKind, sources: Vec<PathBuf>, dest: PathBuf, overwrite: Overwrite, ctx: egui::Context) -> Arc<Job> {
+/// `before` chạy ở luồng nền trước khi đụng tới file (vd: chờ trình xem trước nhả file)
+pub fn spawn_job(
+    kind: JobKind,
+    sources: Vec<PathBuf>,
+    dest: PathBuf,
+    overwrite: Overwrite,
+    ctx: egui::Context,
+    before: impl FnOnce() + Send + 'static,
+) -> Arc<Job> {
     let title = match kind {
         JobKind::Copy => tf("Sao chép {} mục → {}", &[&sources.len(), &dest.display()]),
         JobKind::Move => tf("Di chuyển {} mục → {}", &[&sources.len(), &dest.display()]),
+        JobKind::Rename => tf("Đổi tên → {}", &[&file_name(&dest)]),
         JobKind::Trash => tf("Xóa vào Thùng rác {} mục", &[&sources.len()]),
         JobKind::DeleteForever => tf("Xóa vĩnh viễn {} mục", &[&sources.len()]),
     };
@@ -415,6 +426,7 @@ pub fn spawn_job(kind: JobKind, sources: Vec<PathBuf>, dest: PathBuf, overwrite:
         Arc::new(Job { kind, title, sources: sources.clone(), state: Mutex::new(JobState::default()), cancel: AtomicBool::new(false) });
     let j = job.clone();
     std::thread::spawn(move || {
+        before();
         run_job(&j, &sources, &dest, overwrite, &ctx);
         j.state.lock().unwrap().finished = true;
         ctx.request_repaint();
@@ -459,8 +471,31 @@ fn io_err(e: std::io::Error) -> String {
     e.to_string()
 }
 
+fn locked_msg(p: &Path) -> String {
+    tf("{}: file đang được chương trình khác mở, hãy đóng chương trình đó rồi thử lại", &[&p.display()])
+}
+
+/// Đổi tên một mục. Không ghi đè mục đã có (fs::rename trên Windows ghi đè mà không hỏi);
+/// chỉ đổi chữ hoa/thường thì được.
+fn rename_item(s: &Path, t: &Path) -> Result<(), String> {
+    if path_key(s) != path_key(t) && fs::symlink_metadata(t).is_ok() {
+        return Err(tf("Không đổi tên được: {}", &[&tf("đã có mục tên \"{}\"", &[&file_name(t)])]));
+    }
+    retry_locked(s, || fs::rename(s, t).map_err(io_err))
+        .map_err(|e| if is_locked_error(&e) { locked_msg(s) } else { tf("Không đổi tên được: {}", &[&e]) })
+}
+
 fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egui::Context) {
     match job.kind {
+        JobKind::Rename => {
+            job.state.lock().unwrap().total_files = 1;
+            for s in sources {
+                match rename_item(s, dest) {
+                    Ok(()) => job.state.lock().unwrap().created.push(dest.to_path_buf()),
+                    Err(e) => err(job, e),
+                }
+            }
+        }
         JobKind::Trash => {
             job.state.lock().unwrap().total_files = sources.len() as u64;
             for s in sources {
@@ -470,7 +505,7 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                 job.state.lock().unwrap().current = s.display().to_string();
                 if let Err(e) = retry_locked(s, || trash::delete(s).map_err(|e| e.to_string())) {
                     if is_locked_error(&e) {
-                        err(job, tf("{}: file đang được chương trình khác mở, hãy đóng chương trình đó rồi thử lại", &[&s.display()]));
+                        err(job, locked_msg(s));
                     } else if fs::symlink_metadata(s).is_ok() {
                         job.state.lock().unwrap().not_recycled.push((s.clone(), e.to_string()));
                     } else {
@@ -524,11 +559,25 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                     continue;
                 }
                 let Some(t) = resolve_target(job, &t, ow) else { continue };
-                job.state.lock().unwrap().created.push(t.clone());
-                if job.kind == JobKind::Move && retry_locked(&s, || fs::rename(&s, &t).map_err(io_err)).is_ok() {
-                    job.state.lock().unwrap().done_files += 1;
-                    continue;
+                // đích là thư mục đã có: phải gộp nội dung, không đổi tên trực tiếp được
+                if job.kind == JobKind::Move && !t.is_dir() {
+                    match retry_locked(&s, || fs::rename(&s, &t).map_err(io_err)) {
+                        Ok(()) => {
+                            let mut st = job.state.lock().unwrap();
+                            st.created.push(t);
+                            st.done_files += 1;
+                            continue;
+                        }
+                        // Cùng ổ mà bị khóa: dừng ở đây. Nếu chép rồi xóa thì bước xóa cũng thất bại,
+                        // để lại file ở cả hai nơi (thư mục thì có thể bị xóa dở dang).
+                        Err(e) if is_locked_error(&e) && path_key(&drive_root(&s)) == path_key(&drive_root(&t)) => {
+                            err(job, locked_msg(&s));
+                            continue;
+                        }
+                        Err(_) => {}
+                    }
                 }
+                job.state.lock().unwrap().created.push(t.clone());
                 remaining.push((s, t));
             }
             // Tính tổng dung lượng
@@ -550,7 +599,7 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
                 }
                 let ok = copy_tree(job, &s, &t, ow, ctx);
                 if ok && job.kind == JobKind::Move && !job.cancel.load(Ordering::Relaxed) {
-                    let r = if s.is_dir() { fs::remove_dir_all(&s) } else { fs::remove_file(&s) };
+                    let r = retry_locked(&s, || if s.is_dir() { fs::remove_dir_all(&s) } else { fs::remove_file(&s) }.map_err(io_err));
                     if let Err(e) = r {
                         err(job, tf("Không xóa được nguồn {}: {}", &[&s.display(), &e]));
                     }
@@ -726,6 +775,54 @@ mod job_tests {
         assert!(cp.blocks(JobKind::DeleteForever, &d.join("a.pdf")));
         mv.state.lock().unwrap().finished = true;
         assert!(!mv.blocks(JobKind::Move, &d.join("a.pdf")));
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    #[test]
+    fn rename_keeps_existing() {
+        let d = std::env::temp_dir().join(format!("rc_rename_{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let (a, b, c) = (d.join("a.txt"), d.join("b.txt"), d.join("c.txt"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        assert!(rename_item(&a, &b).is_err());
+        assert_eq!(fs::read_to_string(&b).unwrap(), "b");
+        assert!(rename_item(&a, &c).is_ok());
+        assert!(!a.exists() && c.exists());
+        // chỉ đổi chữ hoa/thường
+        assert!(rename_item(&c, &d.join("C.txt")).is_ok());
+        let names: Vec<_> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(names.iter().any(|n| n == "C.txt"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// File bị khóa khi di chuyển trong cùng ổ: báo lỗi, không để lại bản sao ở đích
+    #[cfg(windows)]
+    #[test]
+    fn locked_move_leaves_no_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("rc_lock_{}", std::process::id()));
+        let to = d.join("to");
+        fs::create_dir_all(&to).unwrap();
+        let a = d.join("a.txt");
+        fs::write(&a, "a").unwrap();
+        let hold = fs::OpenOptions::new().read(true).share_mode(1).open(&a).unwrap(); // chỉ cho đọc chung
+        let job = Job {
+            kind: JobKind::Move,
+            title: String::new(),
+            sources: vec![a.clone()],
+            state: Mutex::default(),
+            cancel: AtomicBool::new(false),
+        };
+        run_job(&job, std::slice::from_ref(&a), &to, Overwrite::Skip, &egui::Context::default());
+        drop(hold);
+        assert_eq!(job.state.lock().unwrap().errors.len(), 1);
+        assert!(a.exists() && !to.join("a.txt").exists());
+        fs::remove_dir_all(&d).unwrap();
     }
 }
 

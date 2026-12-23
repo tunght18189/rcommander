@@ -1679,7 +1679,15 @@ impl App {
                 if !st.not_recycled.is_empty() {
                     self.dialog = Some(Dialog::NotRecycled { items: st.not_recycled.clone() });
                 }
-                if matches!(j.kind, JobKind::Copy | JobKind::Move) && !st.created.is_empty() {
+                // đổi tên xong: giữ màu đánh dấu
+                if j.kind == JobKind::Rename
+                    && let (Some(from), Some(to)) = (j.sources.first(), st.created.first())
+                    && let Some(c) = self.cfg.highlights.remove(&path_key(from))
+                {
+                    self.cfg.highlights.insert(path_key(to), c);
+                    self.dirty = true;
+                }
+                if matches!(j.kind, JobKind::Copy | JobKind::Move | JobKind::Rename) && !st.created.is_empty() {
                     acts.push(Action::SelectCreated(st.created.clone()));
                 }
                 remove.push(i);
@@ -1974,7 +1982,13 @@ impl App {
         }
         if n > 0 {
             self.release_preview();
-            self.jobs.push(fsutil::spawn_job(kind, free, dest, ow, ctx.clone()));
+            let rel = self.host.releaser();
+            self.jobs.push(fsutil::spawn_job(kind, free, dest, ow, ctx.clone(), move || {
+                // trình xem bị treo thì vẫn làm tiếp: file thường đã được đọc vào RAM, không bị giữ
+                if kind != JobKind::Copy {
+                    rel.wait(std::time::Duration::from_secs(3));
+                }
+            }));
         }
         if n < total {
             self.set_status(tf("Bỏ qua {} mục đang được tác vụ khác xử lý", &[&(total - n)]));
@@ -2869,25 +2883,8 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(tr("Đổi tên")).clicked() || (enter && r.lost_focus()) {
                             let np = path.with_file_name(name.trim());
-                            if np != *path && self.path_busy(JobKind::Move, path) {
-                                self.set_status(tf("Bỏ qua {} mục đang được tác vụ khác xử lý", &[&1]));
-                            } else if np != *path {
-                                self.host.close();
-                                self.video.close();
-                                match std::fs::rename(&*path, &np) {
-                                    Ok(()) => {
-                                        let hidden = self.cfg.show_hidden;
-                                        // giữ màu đánh dấu
-                                        if let Some(c) = self.cfg.highlights.remove(&path_key(path)) {
-                                            self.cfg.highlights.insert(path_key(&np), c);
-                                            self.dirty = true;
-                                        }
-                                        let t = self.tab_mut();
-                                        t.focus_after_load = Some(name.trim().to_string());
-                                        t.reload(hidden, ctx);
-                                    }
-                                    Err(e) => self.set_status(tf("Không đổi tên được: {}", &[&e])),
-                                }
+                            if np != *path && !name.trim().is_empty() {
+                                self.start_job(JobKind::Rename, vec![path.clone()], np, Overwrite::Skip, ctx);
                             }
                             close = true;
                         }
@@ -3813,8 +3810,12 @@ impl eframe::App for App {
             self.save_config();
         }
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.host.close();
             self.save_config();
+            if !self.host.shutdown() {
+                // trình xem đang treo: hủy cửa sổ bình thường sẽ phải chờ nó, nên thoát thẳng
+                self.video.close();
+                std::process::exit(0);
+            }
         }
         // để tự làm mới thư mục
         ctx.request_repaint_after(std::time::Duration::from_millis(1600));

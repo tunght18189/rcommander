@@ -49,12 +49,13 @@ mod imp {
     use super::Rgba;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
-    use std::time::Instant;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES};
     use windows::Win32::System::Com::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus};
     use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
     use windows::Win32::UI::Shell::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
@@ -96,12 +97,66 @@ mod imp {
         opened: Instant,
     }
 
-    /// Nhúng Preview Handler của Windows vào cửa sổ chính
+    /// Nhúng Preview Handler của Windows vào cửa sổ chính.
+    ///
+    /// Mọi lệnh COM và cửa sổ của trình xem nằm trong một luồng riêng: trình xem chạy ở tiến trình khác
+    /// (WINWORD, EXCEL, prevhost…), khi nó bận thì mỗi lệnh có thể chờ rất lâu. Luồng giao diện chỉ ghi
+    /// yêu cầu vào `HostState` rồi đi tiếp, không bao giờ chờ trình xem.
     pub struct PreviewHost {
         cache: HashMap<String, Option<GUID>>,
-        active: Option<Active>,
+        shared: Arc<HostShared>,
+        started: bool,
+    }
+
+    #[derive(Default)]
+    struct HostShared {
+        state: Mutex<HostState>,
+        released: Condvar,
+    }
+
+    #[derive(Default)]
+    struct HostState {
+        // --- yêu cầu từ giao diện
+        main: isize,
+        want: Option<PathBuf>,
+        want_since: Option<Instant>,
+        rect: Option<RECT>,
+        quit: bool,
+        /// Tăng mỗi khi yêu cầu thay đổi
+        rev: u64,
+        // --- trạng thái do luồng xem trước ghi
+        tid: u32,
+        container: isize,
+        /// Đang mở (hoặc đang hiển thị) một file
+        holding: bool,
+        showing: Option<PathBuf>,
         failed: Option<PathBuf>,
-        pending: Option<(PathBuf, Instant)>,
+        busy_since: Option<Instant>,
+    }
+
+    impl HostState {
+        /// Trình xem không trả lời đã lâu: coi như hỏng, dùng khung xem trước có sẵn của RCommander
+        fn stuck(&self) -> bool {
+            self.busy_since.is_some_and(|t| t.elapsed() > Duration::from_secs(8))
+        }
+    }
+
+    /// Để tác vụ nền chờ trình xem nhả file
+    pub struct Releaser(Arc<HostShared>);
+
+    impl Releaser {
+        /// Chờ tối đa `max`. Trả về false nếu trình xem vẫn chưa nhả.
+        pub fn wait(&self, max: Duration) -> bool {
+            let g = self.0.state.lock().unwrap();
+            let (g, _) = self.0.released.wait_timeout_while(g, max, |s| s.holding).unwrap();
+            !g.holding
+        }
+    }
+
+    /// Phần chạy trong luồng xem trước
+    struct Worker {
+        shared: Arc<HostShared>,
+        active: Option<Active>,
         hidden: bool,
         /// Cửa sổ con làm "khung chứa" cho trình xem (giống Explorer).
         /// Trình xem luôn được đặt ở (0,0) của khung chứa này.
@@ -135,7 +190,7 @@ mod imp {
 
     impl PreviewHost {
         pub fn new() -> Self {
-            Self { cache: HashMap::new(), active: None, failed: None, pending: None, hidden: false, container: None }
+            Self { cache: HashMap::new(), shared: Arc::default(), started: false }
         }
 
         pub fn has_handler(&mut self, ext: &str) -> bool {
@@ -146,19 +201,183 @@ mod imp {
         }
 
         pub fn failed_for(&self, p: &Path) -> bool {
-            self.failed.as_deref() == Some(p)
+            let s = self.shared.state.lock().unwrap();
+            s.failed.as_deref() == Some(p) || s.stuck()
         }
 
-        pub fn is_showing(&self, p: &Path) -> bool {
-            self.active.as_ref().is_some_and(|a| a.path == p)
-        }
-
+        /// Yêu cầu đóng trình xem (không chờ). Cần chờ thì dùng `releaser()` ở luồng nền.
         pub fn close(&mut self) {
+            self.request(None, None);
+        }
+
+        pub fn releaser(&self) -> Releaser {
+            Releaser(self.shared.clone())
+        }
+
+        /// Gọi khi thoát chương trình. Trả về false nếu trình xem đang treo, chưa đóng được.
+        pub fn shutdown(&mut self) -> bool {
+            self.shared.state.lock().unwrap().quit = true;
+            self.close();
+            self.releaser().wait(Duration::from_millis(1500))
+        }
+
+        fn request(&self, want: Option<&Path>, rect: Option<RECT>) {
+            let mut s = self.shared.state.lock().unwrap();
+            if s.want.as_deref() != want {
+                s.want = want.map(Path::to_path_buf);
+                s.want_since = Some(Instant::now());
+            } else if s.rect == rect && !s.quit {
+                return;
+            }
+            s.rect = rect;
+            s.rev += 1;
+            unsafe {
+                // luồng xem trước đang bận thì tự nó chưa ẩn được khung chứa
+                if rect.is_none() && s.busy_since.is_some() && s.container != 0 {
+                    let _ = ShowWindowAsync(HWND(s.container as *mut _), SW_HIDE);
+                }
+                if s.tid != 0 {
+                    let _ = PostThreadMessageW(s.tid, WM_NULL, Default::default(), Default::default());
+                }
+            }
+        }
+
+        /// Gọi mỗi khung hình.
+        /// `want`: file cần xem bằng Preview Handler (None = không cần).
+        /// `rect`: vùng hiển thị tính bằng pixel vật lý trong cửa sổ; None = đang bị che, tạm ẩn.
+        /// Trả về true nếu cần vẽ lại sớm (đang chờ mở).
+        pub fn update(&mut self, hwnd: Option<HWND>, want: Option<&Path>, rect: Option<RECT>) -> bool {
+            let Some(hwnd) = hwnd else { return false };
+            if !self.started {
+                if want.is_none() {
+                    return false;
+                }
+                self.shared.state.lock().unwrap().main = hwnd.0 as isize;
+                let shared = self.shared.clone();
+                std::thread::spawn(move || Worker { shared, active: None, hidden: false, container: None }.run());
+                self.started = true;
+            }
+            self.request(want, if want.is_some() { rect } else { None });
+            let s = self.shared.state.lock().unwrap();
+            want.is_some() && s.showing.as_deref() != want && s.failed.as_deref() != want
+        }
+    }
+
+    impl Worker {
+        fn run(mut self) {
+            unsafe {
+                let _ = windows::Win32::System::Ole::OleInitialize(None);
+                let mut msg = MSG::default();
+                // tạo hàng đợi thông điệp trước khi công bố mã luồng
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                self.shared.state.lock().unwrap().tid = windows::Win32::System::Threading::GetCurrentThreadId();
+                loop {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    let (main, want, since, rect, quit, rev) = {
+                        let mut s = self.shared.state.lock().unwrap();
+                        s.busy_since = Some(Instant::now());
+                        (HWND(s.main as *mut _), s.want.clone(), s.want_since, s.rect, s.quit, s.rev)
+                    };
+                    let mut wait = self.step(main, want.as_deref(), since, rect);
+                    {
+                        let mut s = self.shared.state.lock().unwrap();
+                        s.busy_since = None;
+                        s.container = self.container.map_or(0, |c| c.0 as isize);
+                        // yêu cầu đổi trong lúc đang bận: làm tiếp ngay
+                        if s.rev != rev {
+                            wait = 0;
+                        }
+                    }
+                    if quit {
+                        return;
+                    }
+                    MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+            }
+        }
+
+        /// Đưa trình xem về đúng trạng thái giao diện yêu cầu. Trả về số ms chờ tới lượt sau.
+        fn step(&mut self, main: HWND, want: Option<&Path>, since: Option<Instant>, rect: Option<RECT>) -> u32 {
+            const IDLE: u32 = 1000;
+            if self.active.as_ref().is_some_and(|a| Some(a.path.as_path()) != want) {
+                self.close();
+            }
+            let Some(want) = want else { return IDLE };
+            if self.active.is_none() {
+                // chờ con trỏ dừng lại một chút rồi mới mở (tránh chậm khi cuộn nhanh)
+                let waited = since.map_or(0, |t| t.elapsed().as_millis() as u32);
+                if waited < 250 {
+                    return 250 - waited;
+                }
+                let Some(r) = rect else { return IDLE };
+                {
+                    let mut s = self.shared.state.lock().unwrap();
+                    if s.failed.as_deref() == Some(want) {
+                        return IDLE;
+                    }
+                    if s.want.as_deref() != Some(want) {
+                        return 0;
+                    }
+                    s.holding = true;
+                }
+                match self.open(main, want, r) {
+                    Ok(a) => {
+                        self.active = Some(a);
+                        self.hidden = false;
+                        self.shared.state.lock().unwrap().showing = Some(want.to_path_buf());
+                    }
+                    Err(_) => {
+                        self.shared.state.lock().unwrap().failed = Some(want.to_path_buf());
+                        self.close();
+                        return IDLE;
+                    }
+                }
+            }
+            // đang hiển thị: cập nhật vị trí / ẩn
+            let Some(a) = &mut self.active else { return IDLE };
+            let hide = rect.is_none();
+            if (hide != self.hidden || rect.is_some_and(|r| r != a.rect))
+                && let Some(c) = self.container
+            {
+                unsafe {
+                    if let Some(r) = rect {
+                        let _ = MoveWindow(c, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
+                        let _ = ShowWindow(c, SW_SHOWNA);
+                        let _ = a.handler.SetRect(&local(&r));
+                        a.rect = r;
+                    } else {
+                        let _ = ShowWindow(c, SW_HIDE);
+                    }
+                }
+                self.hidden = hide;
+            }
+            // một số trình xem (Office…) giành focus bàn phím sau khi mở: lấy lại trong 1,5 giây đầu
+            if a.opened.elapsed().as_millis() < 1500 {
+                unsafe {
+                    if GetForegroundWindow() == main && GetFocus() != main {
+                        let _ = SetFocus(Some(main));
+                    }
+                }
+                return 60;
+            }
+            IDLE
+        }
+
+        fn close(&mut self) {
             if let Some(a) = self.active.take() {
                 unsafe {
                     let _ = a.handler.Unload();
                 }
             }
+            {
+                let mut s = self.shared.state.lock().unwrap();
+                s.holding = false;
+                s.showing = None;
+            }
+            self.shared.released.notify_all();
             if let Some(c) = self.container {
                 unsafe {
                     let _ = ShowWindow(c, SW_HIDE);
@@ -200,90 +419,9 @@ mod imp {
             }
         }
 
-        /// Gọi mỗi khung hình.
-        /// `want`: file cần xem bằng Preview Handler (None = không cần).
-        /// `rect`: vùng hiển thị tính bằng pixel vật lý trong cửa sổ; None = đang bị che, tạm ẩn.
-        /// Trả về true nếu cần vẽ lại sớm (đang chờ mở).
-        pub fn update(&mut self, hwnd: Option<HWND>, want: Option<&Path>, rect: Option<RECT>) -> bool {
-            let Some(hwnd) = hwnd else { return false };
-            let Some(want) = want else {
-                self.close();
-                self.pending = None;
-                return false;
-            };
-            if !self.is_showing(want) {
-                if self.active.is_some() {
-                    self.close();
-                }
-                if self.failed_for(want) {
-                    return false;
-                }
-                // chờ con trỏ dừng lại một chút rồi mới mở (tránh chậm khi cuộn nhanh)
-                match &self.pending {
-                    Some((p, t)) if p == want => {
-                        if t.elapsed().as_millis() < 250 {
-                            return true;
-                        }
-                    }
-                    _ => {
-                        self.pending = Some((want.to_path_buf(), Instant::now()));
-                        return true;
-                    }
-                }
-                self.pending = None;
-                let Some(r) = rect else { return true };
-                match self.open(hwnd, want, r) {
-                    Ok(a) => {
-                        self.active = Some(a);
-                        self.hidden = false;
-                        unsafe {
-                            let _ = SetFocus(Some(hwnd));
-                        }
-                    }
-                    Err(_) => {
-                        self.failed = Some(want.to_path_buf());
-                        self.close();
-                    }
-                }
-                return false;
-            }
-            // đang hiển thị: cập nhật vị trí / ẩn
-            let mut again = false;
-            if let Some(a) = &mut self.active {
-                // một số trình xem (Office…) giành focus bàn phím sau khi mở: lấy lại trong 1,5 giây đầu
-                if a.opened.elapsed().as_millis() < 1500 {
-                    unsafe {
-                        if GetForegroundWindow() == hwnd {
-                            let _ = SetFocus(Some(hwnd));
-                        }
-                    }
-                    again = true;
-                }
-                let hide = rect.is_none();
-                let moved = rect.is_some_and(|r| r != a.rect);
-                if moved || hide != self.hidden {
-                    if let Some(c) = self.container {
-                        unsafe {
-                            if let Some(r) = rect {
-                                let _ = MoveWindow(c, r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1), true);
-                                let _ = ShowWindow(c, SW_SHOWNA);
-                                let _ = a.handler.SetRect(&local(&r));
-                                a.rect = r;
-                            } else {
-                                let _ = ShowWindow(c, SW_HIDE);
-                            }
-                        }
-                    }
-                    self.hidden = hide;
-                }
-            }
-            again
-        }
-
         fn open(&mut self, hwnd: HWND, path: &Path, rect: RECT) -> windows::core::Result<Active> {
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let clsid =
-                self.cache.get(&ext).copied().flatten().ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+            let clsid = preview_handler_for(&ext).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
             let handler: IPreviewHandler = unsafe {
                 CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER).or_else(|_| CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER))?
             };
@@ -814,6 +952,13 @@ mod imp {
 
     pub fn com_init() {}
 
+    pub struct Releaser;
+    impl Releaser {
+        pub fn wait(&self, _max: std::time::Duration) -> bool {
+            true
+        }
+    }
+
     pub struct PreviewHost;
     impl PreviewHost {
         pub fn new() -> Self {
@@ -826,6 +971,12 @@ mod imp {
             true
         }
         pub fn close(&mut self) {}
+        pub fn releaser(&self) -> Releaser {
+            Releaser
+        }
+        pub fn shutdown(&mut self) -> bool {
+            true
+        }
         pub fn update(&mut self, _h: Option<Hwnd>, _w: Option<&Path>, _r: Option<Rect>) -> bool {
             false
         }
@@ -963,5 +1114,61 @@ impl IconCache {
                 None
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod preview_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    /// Mở trình xem PDF thật trong một cửa sổ ẩn, rồi đóng và đổi tên file.
+    /// Cần máy có trình xem PDF nên không chạy mặc định: `cargo test preview_thread -- --ignored`
+    #[test]
+    #[ignore]
+    fn preview_thread() {
+        let f = std::env::temp_dir().join(format!("rc_pv_{}.pdf", std::process::id()));
+        std::fs::write(
+            &f,
+            "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF",
+        )
+        .unwrap();
+        let main = unsafe {
+            CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_OVERLAPPEDWINDOW, 0, 0, 400, 400, None, None, None, None).unwrap()
+        };
+        let mut host = PreviewHost::new();
+        assert!(host.has_handler("pdf"), "máy không có trình xem PDF");
+        let rect = Some(Rect { left: 0, top: 0, right: 300, bottom: 300 });
+        let (start, mut slowest) = (Instant::now(), Duration::ZERO);
+        loop {
+            let t = Instant::now();
+            let again = host.update(Some(main), Some(&f), rect);
+            slowest = slowest.max(t.elapsed());
+            if !again || start.elapsed() > Duration::from_secs(20) {
+                break;
+            }
+            unsafe {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let opened = start.elapsed();
+        assert!(!host.failed_for(&f), "trình xem báo lỗi");
+        let t = Instant::now();
+        host.close();
+        slowest = slowest.max(t.elapsed());
+        let released = host.releaser().wait(Duration::from_secs(3));
+        println!("mở {opened:?}, lệnh chậm nhất trên luồng giao diện {slowest:?}, nhả sau {:?}", t.elapsed());
+        assert!(released);
+        let g = f.with_extension("moved.pdf");
+        std::fs::rename(&f, &g).unwrap();
+        std::fs::remove_file(&g).unwrap();
+        assert!(slowest < Duration::from_millis(50));
+        assert!(host.shutdown());
     }
 }

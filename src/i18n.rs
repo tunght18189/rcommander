@@ -105,6 +105,8 @@ const EN: &[(&str, &str)] = &[
     ("{} \"{}\" tới:", "{} \"{}\" to:"),
     ("{} {} mục tới:", "{} {} item(s) to:"),
     ("Không tạo được thư mục: {}", "Could not create folder: {}"),
+    ("Đổi tên → {}", "Rename → {}"),
+    ("đã có mục tên \"{}\"", "an item named \"{}\" already exists"),
     ("Không đổi tên được: {}", "Could not rename: {}"),
     ("Xóa \"{}\"?", "Delete \"{}\"?"),
     ("Xóa {} mục đã chọn?", "Delete {} selected item(s)?"),

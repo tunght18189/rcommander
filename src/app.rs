@@ -2123,7 +2123,22 @@ impl App {
                 } else {
                     Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color)
                 };
-                let r = ui.add(egui::Button::new(rt).fill(fill).stroke(stroke).min_size(Vec2::new(60.0, 20.0)));
+                // Rê chuột chỉ đổi màu nền. Viền phải đặt qua style và giống nhau ở mọi trạng thái:
+                // Button::stroke() không bù lề, làm tab đổi bề rộng khi rê chuột và đẩy các tab sau.
+                let hover_fill = match tab.color {
+                    Some(c) => fill.lerp_to_gamma(contrast(c), 0.2),
+                    None => fill.lerp_to_gamma(vis.selection.bg_fill, 0.3),
+                };
+                let old_widgets = ui.visuals().widgets.clone();
+                let w = &mut ui.visuals_mut().widgets;
+                for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+                    v.weak_bg_fill = hover_fill;
+                    v.bg_stroke = stroke;
+                    v.expansion = 0.0;
+                }
+                w.inactive.weak_bg_fill = fill;
+                let r = ui.add(egui::Button::new(rt).min_size(Vec2::new(60.0, 20.0)));
+                ui.visuals_mut().widgets = old_widgets;
                 let r = r.interact(Sense::click_and_drag());
                 rects.push(r.rect);
                 if r.drag_started() && n_tabs > 1 {

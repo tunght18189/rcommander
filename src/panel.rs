@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub struct BackspaceGuard(Option<Instant>);
 
 impl BackspaceGuard {
-    const PAUSE: Duration = Duration::from_millis(700);
+    const PAUSE: Duration = Duration::from_millis(1500);
 
     /// Vừa xóa ký tự lọc cuối cùng
     pub fn arm(&mut self, now: Instant) {
@@ -787,12 +787,12 @@ mod backspace_tests {
         g.arm(t);
         // bấm dồn: mỗi lần bấm thừa lại tính giờ từ đầu
         assert!(g.swallow(false, at(300)));
-        assert!(g.swallow(false, at(900)));
+        assert!(g.swallow(false, at(1700)));
         // ngừng rồi bấm lại: hoạt động bình thường, kể cả khi giữ phím sau đó
-        assert!(!g.swallow(false, at(1700)));
-        assert!(!g.swallow(true, at(1750)));
+        assert!(!g.swallow(false, at(3300)));
+        assert!(!g.swallow(true, at(3350)));
         // giữ phím: độ trễ trước khi lặp có thể dài hơn PAUSE
         g.arm(t);
-        assert!(g.swallow(true, at(1000)));
+        assert!(g.swallow(true, at(2000)));
     }
 }

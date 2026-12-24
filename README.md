@@ -106,7 +106,8 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - **Dán file từ Remote Desktop**: Ctrl+V hoặc "Dán" nhận được cả file chép từ Remote Desktop và các "file ảo" khác. Trường hợp này RCommander dùng chính lệnh Paste của Windows.
 - Ctrl+C / Ctrl+X / Ctrl+V dùng chung clipboard với Windows Explorer. Alt+Enter mở Properties.
 - **Lọc khi gõ**: đang ở trong thư mục mà gõ chữ thì danh sách chỉ còn các mục có chứa chuỗi đó. Ô lọc hiện ở thanh trạng thái phía dưới khung, kèm số mục khớp.
-  Backspace xóa bớt ký tự (xóa hết rồi mà còn bấm dồn thì không bị nhảy ra thư mục cha; ngừng khoảng 0,7 giây rồi bấm lại mới lên), Esc hoặc nút ✖ để bỏ lọc. Dùng được ký tự đại diện (`*.pdf`) và nhiều mẫu cách nhau bởi `;` (`*.doc*;*.xls*`). Ctrl+F mở ô lọc.
+  Backspace xóa bớt ký tự (xóa hết rồi mà còn bấm dồn thì không bị nhảy ra thư mục cha; ngừng khoảng 1,5 giây rồi bấm lại mới lên), Esc hoặc nút ✖ để bỏ lọc. Dùng được ký tự đại diện (`*.pdf`) và nhiều mẫu cách nhau bởi `;` (`*.doc*;*.xls*`). Ctrl+F mở ô lọc.
+- **Xem phiên bản**: menu Trợ giúp hiện số phiên bản; bấm vào để xem loại bản, nơi đặt chương trình và file cấu hình.
 - **Tìm kiếm**: ô tìm kiếm riêng trên thanh công cụ. Bấm vào ô hoặc nhấn Alt+F7 / Ctrl+Shift+F, gõ rồi nhấn Enter.
   Chương trình tìm theo tên trong thư mục hiện tại và mọi thư mục con, chạy nền. Kết quả hiện trong một tab 🔍 riêng.
   Trong tab kết quả: Enter mở file, Ctrl+Enter tới thư mục chứa file, Backspace thoát về thư mục.

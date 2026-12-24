@@ -152,6 +152,8 @@ struct DragState {
 }
 
 enum Dialog {
+    /// Phiên bản, loại bản dựng và nơi đặt file exe
+    About,
     CopyMove {
         kind: JobKind,
         sources: Vec<PathBuf>,
@@ -519,10 +521,11 @@ impl App {
                 (Key::Enter, false, false, true) => actions.push(Action::Properties),
                 (Key::Backspace, false, false, false) if !tab.filter.is_empty() => {
                     tab.filter.pop();
+                    tab.rebuild_view(None);
+                    // tính giờ sau khi dựng lại danh sách (thư mục lớn có thể mất một lúc)
                     if tab.filter.is_empty() {
                         self.bs_guard.arm(Instant::now());
                     }
-                    tab.rebuild_view(None);
                 }
                 // vừa xóa hết chữ lọc mà vẫn đang bấm dồn / giữ phím: không nhảy ra thư mục cha
                 (Key::Backspace, false, false, false) if self.bs_guard.swallow(repeat, Instant::now()) => {}
@@ -1567,6 +1570,10 @@ impl App {
             ui.menu_button(tr("Trợ giúp"), |ui| {
                 if ui.button(tr("Phím tắt")).clicked() {
                     self.open_dialog(Dialog::Keys);
+                }
+                ui.separator();
+                if ui.button(tf("Phiên bản {}", &[&env!("CARGO_PKG_VERSION")])).clicked() {
+                    self.open_dialog(Dialog::About);
                 }
             });
         });
@@ -3068,6 +3075,22 @@ impl App {
                         self.job_errors = None;
                     }
                 }
+                Dialog::About => {
+                    ui.heading("RCommander");
+                    let mut info = tf("Phiên bản {}", &[&env!("CARGO_PKG_VERSION")]);
+                    info.push_str(if cfg!(feature = "opengl") { " • OpenGL" } else { "" });
+                    info.push_str(if config::is_portable() { " • Portable" } else { "" });
+                    ui.label(RichText::new(info).strong());
+                    if let Ok(exe) = std::env::current_exe() {
+                        ui.label(tf("Chương trình: {}", &[&exe.display()]));
+                    }
+                    ui.label(tf("Cấu hình: {}", &[&config::config_path().display()]));
+                    ui.hyperlink_to(tr("Xem các bản phát hành"), "https://github.com/tunght18189/rcommander/releases");
+                    ui.add_space(6.0);
+                    if ui.button("OK").clicked() || enter {
+                        close = true;
+                    }
+                }
                 Dialog::Keys => {
                     ui.heading(tr("Phím tắt"));
                     egui::Grid::new("keys").striped(true).show(ui, |ui| {
@@ -4550,5 +4573,41 @@ fn background_menu(ui: &mut egui::Ui, p: usize, _cfg: &Config, acts: &mut Vec<Ac
     if ui.button(tr("Thuộc tính thư mục")).clicked() {
         acts.push(Action::FolderProperties(p));
         ui.close();
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    /// Đi qua đúng luồng phím của app: egui nhận sự kiện -> handle_keys
+    #[test]
+    fn backspace_after_filter() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let press = |app: &mut App, pressed: bool| {
+            let mut acts = Vec::new();
+            let key = egui::Event::Key { key: Key::Backspace, physical_key: None, pressed, repeat: false, modifiers: Modifiers::default() };
+            let input = egui::RawInput { events: vec![key], ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.handle_keys(ui.ctx(), &mut acts));
+            out.textures_delta.clear();
+            acts.iter().any(|a| matches!(a, Action::Up(_)))
+        };
+        // bấm dồn: 3 lần xóa chữ, 5 lần thừa
+        app.tab_mut().filter = "abc".into();
+        for i in 0..8 {
+            assert!(!press(&mut app, true), "lần bấm {i} nhảy ra thư mục cha");
+            press(&mut app, false);
+        }
+        assert!(app.tab().filter.is_empty());
+        // giữ phím: không có sự kiện nhả giữa các lần lặp
+        app.tab_mut().filter = "abc".into();
+        for i in 0..8 {
+            assert!(!press(&mut app, true), "lần lặp {i} nhảy ra thư mục cha");
+        }
+        press(&mut app, false);
+        // không lọc: lên thư mục cha ngay
+        app.bs_guard = BackspaceGuard::default();
+        assert!(press(&mut app, true));
     }
 }

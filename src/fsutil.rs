@@ -487,14 +487,25 @@ fn locked_msg(p: &Path) -> String {
     tf("{}: file đang được chương trình khác mở, hãy đóng chương trình đó rồi thử lại", &[&p.display()])
 }
 
-/// Đổi tên một mục. Không ghi đè mục đã có (fs::rename trên Windows ghi đè mà không hỏi);
-/// chỉ đổi chữ hoa/thường thì được.
-fn rename_item(s: &Path, t: &Path) -> Result<(), String> {
-    if path_key(s) != path_key(t) && fs::symlink_metadata(t).is_ok() {
+/// Đổi tên `s` thành `t` thì có đụng một mục khác đã có không (chỉ đổi chữ hoa/thường thì không)
+pub fn rename_clash(s: &Path, t: &Path) -> bool {
+    path_key(s) != path_key(t) && fs::symlink_metadata(t).is_ok()
+}
+
+/// Đổi tên một mục. Chỉ ghi đè khi `ow` = Overwrite và cả hai đều là file
+/// (fs::rename trên Windows ghi đè mà không hỏi).
+fn rename_item(s: &Path, t: &Path, ow: Overwrite) -> Result<(), String> {
+    let clash = rename_clash(s, t);
+    if clash && (ow != Overwrite::Overwrite || s.is_dir() || t.is_dir()) {
         return Err(tf("Không đổi tên được: {}", &[&tf("đã có mục tên \"{}\"", &[&file_name(t)])]));
     }
-    retry_locked(s, || fs::rename(s, t).map_err(io_err))
-        .map_err(|e| if is_locked_error(&e) { locked_msg(s) } else { tf("Không đổi tên được: {}", &[&e]) })
+    retry_locked(s, || fs::rename(s, t).map_err(io_err)).map_err(|e| match is_locked_error(&e) {
+        true if clash => {
+            tf("Không ghi đè được \"{}\": một trong hai file đang được chương trình khác mở, hoặc file cũ là chỉ đọc", &[&file_name(t)])
+        }
+        true => locked_msg(s),
+        false => tf("Không đổi tên được: {}", &[&e]),
+    })
 }
 
 fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egui::Context) {
@@ -502,7 +513,7 @@ fn run_job(job: &Job, sources: &[PathBuf], dest: &Path, ow: Overwrite, ctx: &egu
         JobKind::Rename => {
             job.state.lock().unwrap().total_files = 1;
             for s in sources {
-                match rename_item(s, dest) {
+                match rename_item(s, dest, ow) {
                     Ok(()) => job.state.lock().unwrap().created.push(dest.to_path_buf()),
                     Err(e) => err(job, e),
                 }
@@ -640,6 +651,20 @@ fn tree_size(p: &Path) -> (u64, u64) {
     }
 }
 
+/// Tên còn trống dạng "tên (1).đuôi" cạnh `t`. Thư mục thì không tách đuôi.
+pub fn free_name(t: &Path, is_dir: bool) -> Option<PathBuf> {
+    let parent = t.parent().unwrap_or(Path::new(""));
+    let (stem, ext) = if is_dir {
+        (file_name(t), String::new())
+    } else {
+        (
+            t.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            t.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default(),
+        )
+    };
+    (1..10000).map(|i| parent.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists())
+}
+
 /// Xử lý khi file đích đã tồn tại
 fn resolve_target(job: &Job, t: &Path, ow: Overwrite) -> Option<PathBuf> {
     if !t.exists() {
@@ -656,12 +681,7 @@ fn resolve_target(job: &Job, t: &Path, ow: Overwrite) -> Option<PathBuf> {
                 None
             }
         }
-        Overwrite::RenameNew => {
-            let parent = t.parent().unwrap_or(Path::new(""));
-            let stem = t.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let ext = t.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
-            (1..10000).map(|i| parent.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists())
-        }
+        Overwrite::RenameNew => free_name(t, false),
     }
 }
 
@@ -802,14 +822,33 @@ mod rename_tests {
         let (a, b, c) = (d.join("a.txt"), d.join("b.txt"), d.join("c.txt"));
         fs::write(&a, "a").unwrap();
         fs::write(&b, "b").unwrap();
-        assert!(rename_item(&a, &b).is_err());
+        assert!(rename_item(&a, &b, Overwrite::Skip).is_err());
         assert_eq!(fs::read_to_string(&b).unwrap(), "b");
-        assert!(rename_item(&a, &c).is_ok());
+        assert!(rename_item(&a, &c, Overwrite::Skip).is_ok());
         assert!(!a.exists() && c.exists());
         // chỉ đổi chữ hoa/thường
-        assert!(rename_item(&c, &d.join("C.txt")).is_ok());
+        assert!(rename_item(&c, &d.join("C.txt"), Overwrite::Skip).is_ok());
         let names: Vec<_> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(names.iter().any(|n| n == "C.txt"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn rename_overwrite_and_free_name() {
+        let d = std::env::temp_dir().join(format!("rc_rename_ow_{}", std::process::id()));
+        fs::create_dir_all(d.join("v1.2")).unwrap();
+        let (a, b) = (d.join("a.txt"), d.join("b.txt"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        assert!(rename_clash(&a, &b) && !rename_clash(&a, &d.join("A.txt")) && !rename_clash(&a, &d.join("x.txt")));
+        assert_eq!(free_name(&b, false).unwrap(), d.join("b (1).txt"));
+        assert_eq!(free_name(&d.join("v1.2"), true).unwrap(), d.join("v1.2 (1)"));
+        // không bao giờ ghi đè lên thư mục, hay lấy thư mục ghi đè file
+        assert!(rename_item(&a, &d.join("v1.2"), Overwrite::Overwrite).is_err());
+        assert!(rename_item(&d.join("v1.2"), &b, Overwrite::Overwrite).is_err());
+        assert!(rename_item(&a, &b, Overwrite::Overwrite).is_ok());
+        assert!(!a.exists());
+        assert_eq!(fs::read_to_string(&b).unwrap(), "a");
         fs::remove_dir_all(&d).unwrap();
     }
 

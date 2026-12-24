@@ -266,6 +266,16 @@ const EN: &[(&str, &str)] = &[
     ("Vừa khung", "Fit to window"),
     ("• (chỉ hiện 512 KB đầu)", "• (only first 512 KB shown)"),
     ("Ngắt dòng", "Wrap lines"),
+    ("Xem nội dung", "Show content"),
+    (
+        "Bật/tắt xem nội dung file (Ctrl+Shift+Q). Khi tắt chỉ hiện thông tin file; thư mục và file nén (zip, 7z, rar) vẫn được liệt kê như thường",
+        "Show/hide file content (Ctrl+Shift+Q). When off, only file details are shown; folders and archives (zip, 7z, rar) are still listed as usual",
+    ),
+    ("Đã bật xem nội dung file", "File content preview on"),
+    ("Đã tắt xem nội dung file", "File content preview off"),
+    ("Bật/tắt xem nội dung file trong khung xem trước", "Show/hide file content in the preview pane"),
+    ("Ngày tạo", "Created"),
+    ("Chỉ đọc", "Read-only"),
     ("File nhị phân – hiển thị 16 KB đầu dạng hex", "Binary file – showing first 16 KB as hex"),
     ("Sao chép {} mục → {}", "Copy {} item(s) → {}"),
     ("Di chuyển {} mục → {}", "Move {} item(s) → {}"),
@@ -349,6 +359,21 @@ const EN: &[(&str, &str)] = &[
     ("{} mục đã có trong \"{}\":", "{} item(s) already exist in \"{}\":"),
     ("{} mục còn lại không trùng sẽ được chép bình thường.", "The other {} item(s) will be copied normally."),
     ("Bỏ qua file trùng", "Skip existing"),
+    (
+        "Đã có mục tên \"{}\" trong thư mục này. Gõ tên khác, hoặc chọn:",
+        "An item named \"{}\" already exists in this folder. Type another name, or choose:",
+    ),
+    ("Mục đã có: {}", "Existing item: {}"),
+    ("Mục đang đổi tên: {}", "Item being renamed: {}"),
+    ("Đổi thành \"{}\"", "Rename to \"{}\""),
+    (
+        "Thay file đã có bằng file này. Nội dung file cũ bị mất, không vào Thùng rác",
+        "Replace the existing file with this one. The old content is lost and does not go to the Recycle Bin",
+    ),
+    (
+        "Không ghi đè được \"{}\": một trong hai file đang được chương trình khác mở, hoặc file cũ là chỉ đọc",
+        "Could not overwrite \"{}\": one of the two files is open in another program, or the old file is read-only",
+    ),
     (
         "Không hỏi lại khi sao chép / di chuyển (chỉ hỏi khi có file trùng)",
         "Don't ask again when copying / moving (only ask when files already exist)",

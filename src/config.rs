@@ -437,6 +437,8 @@ pub struct Config {
     /// "auto", "vi" hoặc "en"
     pub language: String,
     pub show_preview: bool,
+    /// Xem nội dung file trong khung xem trước (tắt: chỉ hiện thông tin file; thư mục luôn được liệt kê)
+    pub preview_files: bool,
     /// Dùng Preview Handler của Windows cho PDF, Office…
     pub shell_preview: bool,
     pub show_icons: bool,
@@ -555,6 +557,7 @@ impl Default for Config {
             confirm_delete: true,
             language: "auto".into(),
             show_preview: true,
+            preview_files: true,
             shell_preview: true,
             show_icons: true,
             native_menu: true,

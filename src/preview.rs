@@ -25,6 +25,11 @@ pub fn own_preview(ext: &str) -> bool {
     TEXT_EXT.contains(&ext) || IMAGE_EXT.contains(&ext) || crate::archive::is_archive(ext)
 }
 
+/// Thư mục và file nén: luôn liệt kê bên trong, kể cả khi tắt xem nội dung file
+fn always_listed(p: &Path, is_dir: bool) -> bool {
+    is_dir || p.extension().is_some_and(|e| crate::archive::is_archive(&e.to_string_lossy().to_lowercase()))
+}
+
 pub enum Loaded {
     Image {
         w: u32,
@@ -63,12 +68,34 @@ pub struct Result {
 pub enum Content {
     Empty,
     Loading,
-    Image { tex: egui::TextureHandle, orig: (u32, u32) },
-    Anim { frames: Vec<(egui::TextureHandle, u32)>, orig: (u32, u32), total_ms: u64 },
-    Text { text: String, truncated: bool, encoding: &'static str },
+    Image {
+        tex: egui::TextureHandle,
+        orig: (u32, u32),
+    },
+    Anim {
+        frames: Vec<(egui::TextureHandle, u32)>,
+        orig: (u32, u32),
+        total_ms: u64,
+    },
+    Text {
+        text: String,
+        truncated: bool,
+        encoding: &'static str,
+    },
     Hex(String),
-    Folder { dirs: usize, files: usize, size: u64, items: Vec<(String, bool)>, more: bool },
+    Folder {
+        dirs: usize,
+        files: usize,
+        size: u64,
+        items: Vec<(String, bool)>,
+        more: bool,
+    },
     Archive(crate::archive::ArchiveInfo),
+    /// Đang tắt xem nội dung file: chỉ hiện thông tin, không mở file
+    Info {
+        created: String,
+        readonly: bool,
+    },
     Error(String),
 }
 
@@ -82,6 +109,8 @@ pub struct Previewer {
     next_id: u64,
     pub current_id: u64,
     pub path: Option<PathBuf>,
+    /// có đọc nội dung file không (thư mục và file nén thì luôn đọc)
+    load_files: bool,
     pub content: Content,
     pub meta: Option<(u64, String, bool)>, // size, modified, is_dir
     /// Mức phóng ảnh (None = vừa khung) và độ dịch khi kéo ảnh
@@ -103,6 +132,7 @@ impl Previewer {
             next_id: 1,
             current_id: 0,
             path: None,
+            load_files: true,
             content: Content::Empty,
             meta: None,
             zoom: None,
@@ -111,8 +141,12 @@ impl Previewer {
         }
     }
 
-    pub fn request(&mut self, path: Option<PathBuf>) {
-        if path.as_ref().map(|p| fsutil::path_key(p)) == self.path.as_ref().map(|p| fsutil::path_key(p)) {
+    pub fn request(&mut self, path: Option<PathBuf>, load_files: bool) {
+        let is_dir = self.meta.as_ref().is_some_and(|m| m.2);
+        let always = self.path.as_deref().is_some_and(|p| always_listed(p, is_dir));
+        let mode_changed = self.load_files != load_files && !always;
+        self.load_files = load_files;
+        if !mode_changed && path.as_ref().map(|p| fsutil::path_key(p)) == self.path.as_ref().map(|p| fsutil::path_key(p)) {
             return;
         }
         self.path = path.clone();
@@ -125,12 +159,19 @@ impl Previewer {
                 self.current_id = 0;
             }
             Some(p) => {
-                if let Ok(md) = std::fs::metadata(&p) {
-                    self.meta = Some((md.len(), fsutil::fmt_time(md.modified().ok()), md.is_dir()));
-                }
                 let id = self.next_id;
                 self.next_id += 1;
                 self.current_id = id;
+                if let Ok(md) = std::fs::metadata(&p) {
+                    self.meta = Some((md.len(), fsutil::fmt_time(md.modified().ok()), md.is_dir()));
+                    if !load_files && !always_listed(&p, md.is_dir()) {
+                        self.content =
+                            Content::Info { created: fsutil::fmt_time(md.created().ok()), readonly: md.permissions().readonly() };
+                        // bỏ yêu cầu đọc file còn đang chờ
+                        self.slot.0.lock().unwrap().req = None;
+                        return;
+                    }
+                }
                 self.content = Content::Loading;
                 let (m, cv) = &*self.slot;
                 m.lock().unwrap().req = Some((id, p));
@@ -142,7 +183,7 @@ impl Previewer {
     /// Làm mới nội dung đang xem (khi file thay đổi)
     pub fn reload(&mut self) {
         let p = self.path.take();
-        self.request(p);
+        self.request(p, self.load_files);
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
@@ -402,14 +443,34 @@ pub fn show(
     external: bool,
     action: &mut Option<PreviewAction>,
     media: Option<MediaUi>,
+    show_files: Option<&mut bool>,
 ) -> Option<egui::Rect> {
+    let title = pv.path.as_deref().map(fsutil::file_name).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(on) = show_files
+                && ui
+                    .selectable_label(*on, format!("👁 {}", t("Xem nội dung")))
+                    .on_hover_text(t("Bật/tắt xem nội dung file (Ctrl+Shift+Q). Khi tắt chỉ hiện thông tin file; thư mục và file nén (zip, 7z, rar) vẫn được liệt kê như thường"))
+                    .clicked()
+            {
+                *on = !*on;
+                ui.ctx().request_repaint();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(title).strong()).truncate());
+            });
+        });
+    });
     let Some(path) = pv.path.clone() else {
         ui.centered_and_justified(|ui| ui.weak(t("Chọn một file để xem trước")));
         return None;
     };
-    ui.horizontal(|ui| {
-        ui.strong(fsutil::file_name(&path));
-    });
+    if let Content::Info { created, readonly } = &pv.content {
+        ui.separator();
+        info_ui(ui, &path, pv.meta.as_ref(), created, *readonly);
+        return None;
+    }
     ui.horizontal_wrapped(|ui| {
         if let Some((size, ref m, is_dir)) = pv.meta {
             if !is_dir {
@@ -490,11 +551,41 @@ pub fn show(
     None
 }
 
+/// Bảng thông tin file khi tắt xem nội dung
+fn info_ui(ui: &mut egui::Ui, path: &Path, meta: Option<&(u64, String, bool)>, created: &str, readonly: bool) {
+    let mut rows = vec![(t("Tên"), fsutil::file_name(path))];
+    if let Some(ext) = path.extension() {
+        rows.push((t("Loại"), ext.to_string_lossy().to_uppercase()));
+    }
+    if let Some((size, modified, _)) = meta {
+        rows.push((t("Kích thước"), format!("{} ({} byte)", fmt_size(*size), fsutil::fmt_bytes_grouped(*size))));
+        rows.push((t("Ngày sửa"), modified.clone()));
+    }
+    if !created.is_empty() {
+        rows.push((t("Ngày tạo"), created.to_string()));
+    }
+    if readonly {
+        rows.push((t("Thuộc tính"), t("Chỉ đọc").to_string()));
+    }
+    if let Some(dir) = fsutil::parent_dir(path) {
+        rows.push((t("Thư mục"), dir.display().to_string()));
+    }
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::Grid::new("preview-info").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            for (k, v) in rows {
+                ui.weak(k);
+                ui.add(egui::Label::new(v).wrap());
+                ui.end_row();
+            }
+        });
+    });
+}
+
 /// Nội dung xem trước (ảnh, văn bản, thư mục, file nén…)
 fn content_ui(ui: &mut egui::Ui, pv: &mut Previewer, wrap: &mut bool, action: &mut Option<PreviewAction>, path: &Path) {
     let path = path.to_path_buf();
     match &pv.content {
-        Content::Empty => {}
+        Content::Empty | Content::Info { .. } => {}
         Content::Loading => {
             ui.centered_and_justified(|ui| ui.spinner());
         }
@@ -778,4 +869,46 @@ fn media_ui(ui: &mut egui::Ui, m: MediaUi) -> Option<egui::Rect> {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
     has_video.then_some(video_rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_off_shows_info_only() {
+        let dir = std::env::temp_dir().join(format!("rc-preview-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "abc").unwrap();
+        let mut pv = Previewer::new(egui::Context::default());
+        // tắt: file chỉ có thông tin, thư mục vẫn được đọc
+        pv.request(Some(file.clone()), false);
+        assert!(matches!(pv.content, Content::Info { .. }));
+        assert_eq!(pv.meta.as_ref().unwrap().0, 3);
+        pv.reload();
+        assert!(matches!(pv.content, Content::Info { .. }));
+        pv.request(Some(dir.clone()), false);
+        assert!(matches!(pv.content, Content::Loading));
+        // bật / tắt khi đang đứng ở thư mục: không đọc lại
+        let id = pv.current_id;
+        pv.request(Some(dir.clone()), true);
+        assert_eq!(pv.current_id, id);
+        // file nén cũng luôn được đọc
+        for name in ["b.zip", "b.7Z", "b.rar"] {
+            let arc = dir.join(name);
+            std::fs::write(&arc, "x").unwrap();
+            pv.request(Some(arc.clone()), false);
+            assert!(matches!(pv.content, Content::Loading));
+            let id = pv.current_id;
+            pv.request(Some(arc), true);
+            assert_eq!(pv.current_id, id);
+        }
+        // bật / tắt khi đang đứng ở file: đổi ngay
+        pv.request(Some(file.clone()), true);
+        assert!(matches!(pv.content, Content::Loading));
+        pv.request(Some(file), false);
+        assert!(matches!(pv.content, Content::Info { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

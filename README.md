@@ -40,6 +40,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 - Hai khung file xếp trên dưới. Kéo thanh ngăn giữa để đổi tỉ lệ, double‑click thanh ngăn để về 50/50.
 - Khung xem trước bên phải, cao hết màn hình. Nó luôn hiện file đang chọn ở khung đang hoạt động, dù là khung trên hay khung dưới.
   Bật/tắt bằng nút **👁 Xem trước** trên thanh công cụ hoặc **Ctrl+Q**. Cây thư mục bật/tắt bằng nút **🌲 Cây** hoặc **F9**.
+- Nút **👁 Xem nội dung** ở góc trên bên phải khung xem trước, hoặc **Ctrl+Shift+Q**: tắt thì khung vẫn ở chỗ cũ nhưng chỉ hiện thông tin file (loại, kích thước, ngày sửa, ngày tạo…) và không mở file. Thư mục và file nén (zip, 7z, rar) vẫn được liệt kê như thường, F3 vẫn xem được nội dung.
 - **Đánh dấu khung đang dùng** (Cài đặt → Chung): vạch màu phía trên (mặc định), vạch màu bên trái, viền quanh khung, hoặc chỉ tô thanh đường dẫn. Chỉnh độ dày (1–10px) và màu ngay ở đó.
 - **Thanh cuộn danh sách file** luôn hiện, hình chữ nhật, dễ thấy đang ở đâu khi lăn chuột. Trong Cài đặt → Chung có thể đổi độ rộng (2–20px), chọn màu riêng, hoặc chỉ hiện khi rê chuột.
 - **Kéo thả tab** để đổi thứ tự: vạch màu chỉ chỗ sẽ thả; kéo ra ngoài thanh tab rồi thả để hủy.
@@ -91,6 +92,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 
 **Thao tác file**
 - F5 sao chép, F6 di chuyển (chạy nền, có tiến trình và nút Hủy), F7 tạo thư mục, F2 đổi tên, F8/Del xóa vào Thùng rác, Shift+Del xóa vĩnh viễn.
+- Đổi tên trùng với mục đã có: hộp thoại giữ nguyên để gõ tên khác, dùng tên gợi ý dạng `tên (1)`, hoặc ghi đè (chỉ file lên file).
 - **Kéo thả**: kéo file sang khung kia hoặc vào một thư mục để sao chép (giữ Shift để di chuyển). Thả file từ Explorer vào khung để sao chép vào đó.
 - **Không hỏi xác nhận khi sao chép / di chuyển**: F5, F6, Ctrl+V, kéo thả giữa hai khung, kéo từ Explorer vào, thả lên nút thư mục, và lệnh "Sao chép / Di chuyển sang khung kia" trong menu chuột phải đều chép ngay.
   Chỉ khi ở đích đã có file trùng tên mới hiện bảng chọn Ghi đè / Bỏ qua file trùng / Tự đổi tên / Hủy.

@@ -106,6 +106,8 @@ enum Action {
     Dirty,
     Exit,
     TogglePreview,
+    /// bật/tắt xem nội dung file trong khung xem trước
+    TogglePreviewFiles,
     ToggleTree,
     StartDrag {
         p: usize,
@@ -151,6 +153,35 @@ struct DragState {
     files: Vec<PathBuf>,
 }
 
+/// Tên mới trùng với một mục đã có: thông tin để người dùng chọn cách xử lý
+struct RenameClash {
+    target: PathBuf,
+    /// tên còn trống gợi ý, dạng "tên (1).đuôi"
+    free: Option<PathBuf>,
+    /// kích thước, ngày sửa của mục đã có và của mục đang đổi tên
+    old_info: String,
+    new_info: String,
+    /// chỉ ghi đè được file lên file
+    can_overwrite: bool,
+}
+
+impl RenameClash {
+    fn new(path: &Path, target: PathBuf) -> Self {
+        let info = |p: &Path| match std::fs::metadata(p) {
+            Ok(m) if m.is_dir() => format!("{}, {}", tr("Thư mục"), fsutil::fmt_time(m.modified().ok())),
+            Ok(m) => format!("{}, {}", fmt_size(m.len()), fsutil::fmt_time(m.modified().ok())),
+            Err(_) => String::new(),
+        };
+        Self {
+            free: fsutil::free_name(&target, path.is_dir()),
+            old_info: info(&target),
+            new_info: info(path),
+            can_overwrite: !path.is_dir() && !target.is_dir(),
+            target,
+        }
+    }
+}
+
 enum Dialog {
     /// Phiên bản, loại bản dựng và nơi đặt file exe
     About,
@@ -174,6 +205,7 @@ enum Dialog {
     Rename {
         path: PathBuf,
         name: String,
+        clash: Option<RenameClash>,
     },
     Delete {
         sources: Vec<PathBuf>,
@@ -605,6 +637,7 @@ impl App {
                 }
                 (Key::Equals, true, false, false) => actions.push(Action::Equalize),
                 (Key::Q, true, false, false) => actions.push(Action::TogglePreview),
+                (Key::Q, true, true, false) => actions.push(Action::TogglePreviewFiles),
                 (Key::F7, false, false, true) | (Key::F, true, true, false) => self.focus_search = true,
                 (Key::F9, false, false, false) => actions.push(Action::ToggleTree),
                 (Key::F9, true, false, false) => actions.push(Action::ToggleSinglePanel),
@@ -968,7 +1001,7 @@ impl App {
                 if let Some(e) = self.tab().current()
                     && !e.is_parent
                 {
-                    let d = Dialog::Rename { path: e.path.clone(), name: e.name.clone() };
+                    let d = Dialog::Rename { path: e.path.clone(), name: e.name.clone(), clash: None };
                     self.open_dialog(d);
                 }
             }
@@ -1199,6 +1232,15 @@ impl App {
             Action::TogglePreview => {
                 self.cfg.show_preview = !self.cfg.show_preview;
                 self.dirty = true;
+            }
+            Action::TogglePreviewFiles => {
+                self.cfg.preview_files = !self.cfg.preview_files;
+                self.dirty = true;
+                self.set_status(if self.cfg.preview_files {
+                    tr("Đã bật xem nội dung file")
+                } else {
+                    tr("Đã tắt xem nội dung file")
+                });
             }
             Action::ToggleSinglePanel => {
                 self.cfg.single_panel = !self.cfg.single_panel;
@@ -1772,6 +1814,10 @@ impl App {
                     if j.kind == JobKind::Rename
                         && let (Some(from), Some(to)) = (j.sources.first(), st.created.first())
                     {
+                        // ghi đè: bỏ dòng của file cũ, nếu không sẽ có hai dòng trùng tên
+                        if path_key(from) != path_key(to) {
+                            tab.remove_gone(&std::iter::once(path_key(to)).collect());
+                        }
                         tab.apply_rename(from, to);
                     }
                 }
@@ -2968,7 +3014,7 @@ impl App {
                         }
                     });
                 }
-                Dialog::Rename { path, name } => {
+                Dialog::Rename { path, name, clash } => {
                     ui.heading(tr("Đổi tên"));
                     let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                     if focus {
@@ -2984,11 +3030,53 @@ impl App {
                             st.store(ui.ctx(), r.id);
                         }
                     }
+                    if r.changed() {
+                        *clash = None; // đang gõ tên khác
+                    }
+                    let mut go = None;
+                    if let Some(c) = clash {
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            Color32::from_rgb(200, 60, 60),
+                            tf("Đã có mục tên \"{}\" trong thư mục này. Gõ tên khác, hoặc chọn:", &[&fsutil::file_name(&c.target)]),
+                        );
+                        ui.weak(tf("Mục đã có: {}", &[&c.old_info]));
+                        ui.weak(tf("Mục đang đổi tên: {}", &[&c.new_info]));
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(f) = &c.free
+                                && ui.button(tf("Đổi thành \"{}\"", &[&fsutil::file_name(f)])).clicked()
+                            {
+                                go = Some((f.clone(), Overwrite::Skip));
+                            }
+                            if c.can_overwrite
+                                && ui
+                                    .button(RichText::new(tr("Ghi đè")).color(Color32::from_rgb(200, 60, 60)))
+                                    .on_hover_text(tr("Thay file đã có bằng file này. Nội dung file cũ bị mất, không vào Thùng rác"))
+                                    .clicked()
+                            {
+                                go = Some((c.target.clone(), Overwrite::Overwrite));
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
                     ui.horizontal(|ui| {
                         if ui.button(tr("Đổi tên")).clicked() || (enter && r.lost_focus()) {
                             let np = path.with_file_name(name.trim());
-                            if np != *path && !name.trim().is_empty() {
-                                self.start_job(JobKind::Rename, vec![path.clone()], np, Overwrite::Skip, ctx);
+                            if np == *path || name.trim().is_empty() {
+                                close = true;
+                            } else if fsutil::rename_clash(path, &np) {
+                                // Enter lần nữa cũng chỉ kiểm tra lại, không ghi đè
+                                *clash = Some(RenameClash::new(path, np));
+                                r.request_focus();
+                            } else {
+                                go = Some((np, Overwrite::Skip));
+                            }
+                        }
+                        if let Some((np, ow)) = go {
+                            if ow == Overwrite::Overwrite && self.path_busy(JobKind::Rename, &np) {
+                                self.set_status(tf("Bỏ qua {} mục đang được tác vụ khác xử lý", &[&1]));
+                            } else {
+                                self.start_job(JobKind::Rename, vec![path.clone()], np, ow, ctx);
                             }
                             close = true;
                         }
@@ -3460,7 +3548,8 @@ impl App {
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.set_min_size(Vec2::new(300.0, 200.0));
-                self.host_rect = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action, None);
+                self.host_rect =
+                    preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action, None, None);
             });
         if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.viewer_open = false;
@@ -3710,6 +3799,7 @@ impl eframe::App for App {
             Some((p, ext))
                 if self.cfg.media_preview
                     && self.cfg.show_preview
+                    && self.cfg.preview_files
                     && !self.viewer_open
                     && crate::video::is_media(ext)
                     && crate::video::VideoPlayer::supported()
@@ -3719,11 +3809,12 @@ impl eframe::App for App {
             }
             _ => None,
         };
+        // F3 (cửa sổ lớn) luôn xem nội dung, kể cả khi tắt trong khung xem trước
         let external_path = match &target {
             Some((p, ext))
                 if media_path.is_none()
                     && self.cfg.shell_preview
-                    && (self.cfg.show_preview || self.viewer_open)
+                    && ((self.cfg.show_preview && self.cfg.preview_files) || self.viewer_open)
                     && !preview::own_preview(ext)
                     && self.host.has_handler(ext)
                     && !self.host.failed_for(p) =>
@@ -3759,7 +3850,20 @@ impl eframe::App for App {
                             idle: media_idle,
                             autoplay: &mut self.cfg.media_autoplay,
                         });
-                        let r = preview::show(ui, &mut self.pv, &mut self.cfg.preview_wrap, external, &mut self.preview_action, media);
+                        let mut show_files = self.cfg.preview_files;
+                        let r = preview::show(
+                            ui,
+                            &mut self.pv,
+                            &mut self.cfg.preview_wrap,
+                            external,
+                            &mut self.preview_action,
+                            media,
+                            Some(&mut show_files),
+                        );
+                        if show_files != self.cfg.preview_files {
+                            self.cfg.preview_files = show_files;
+                            self.dirty = true;
+                        }
                         if media_path.is_some() {
                             self.video_rect = r;
                         } else {
@@ -3873,7 +3977,7 @@ impl eframe::App for App {
 
         // cập nhật khung xem trước theo mục dưới con trỏ của khung đang chọn
         let pv_target = self.tab().current().filter(|e| !e.is_parent).map(|e| e.path.clone());
-        self.pv.request(pv_target);
+        self.pv.request(pv_target, self.cfg.preview_files || self.viewer_open);
 
         // --- trình xem của Windows (Preview Handler)
         let blocked = self.dialog.is_some() || self.settings_open || ctx.any_popup_open() || self.drag.is_some();
@@ -3993,6 +4097,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+H", "Hiện / ẩn file ẩn"),
     ("Alt+Enter", "Thuộc tính (Properties)"),
     ("Ctrl+Q", "Bật/tắt khung xem trước"),
+    ("Ctrl+Shift+Q", "Bật/tắt xem nội dung file trong khung xem trước"),
     ("F9", "Bật/tắt cây thư mục"),
     ("Ctrl+F9", "1 khung / 2 khung duyệt file"),
     ("Ctrl+Shift+T", "Mở lại tab vừa đóng"),

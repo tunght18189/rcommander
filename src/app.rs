@@ -82,6 +82,8 @@ enum Action {
     ClipCopy(bool),
     ClipPaste,
     Copy,
+    /// Sao chép một mục sang khung kia với tên mới
+    CopyAs,
     Move,
     Mkdir,
     Rename,
@@ -165,6 +167,26 @@ struct RenameClash {
     can_overwrite: bool,
 }
 
+/// Việc kiểm tra tên trùng đang chạy ở luồng nền: ổ đĩa hay phần mềm bảo mật có thể giữ lệnh đọc file
+/// rất lâu, chạy ở luồng giao diện thì app đứng theo
+struct NameCheck {
+    target: PathBuf,
+    rx: std::sync::mpsc::Receiver<Option<RenameClash>>,
+    since: Instant,
+}
+
+impl NameCheck {
+    fn start(kind: JobKind, path: PathBuf, target: PathBuf, ctx: egui::Context) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = target.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(fsutil::name_clash(kind, &path, &t).then(|| RenameClash::new(&path, t)));
+            ctx.request_repaint();
+        });
+        Self { target, rx, since: Instant::now() }
+    }
+}
+
 impl RenameClash {
     fn new(path: &Path, target: PathBuf) -> Self {
         let info = |p: &Path| match std::fs::metadata(p) {
@@ -176,7 +198,7 @@ impl RenameClash {
             free: fsutil::free_name(&target, path.is_dir()),
             old_info: info(&target),
             new_info: info(path),
-            can_overwrite: !path.is_dir() && !target.is_dir(),
+            can_overwrite: !path.is_dir() && !target.is_dir() && path_key(path) != path_key(&target),
             target,
         }
     }
@@ -202,10 +224,17 @@ enum Dialog {
     Mkdir {
         name: String,
     },
-    Rename {
+    /// Nhập tên mới: đổi tên, hoặc sao chép với tên mới
+    Name {
+        /// Rename hoặc Copy
+        kind: JobKind,
         path: PathBuf,
+        is_dir: bool,
+        /// thư mục chứa tên mới
+        dir: PathBuf,
         name: String,
         clash: Option<RenameClash>,
+        checking: Option<NameCheck>,
     },
     Delete {
         sources: Vec<PathBuf>,
@@ -607,6 +636,7 @@ impl App {
                 (Key::F3, false, false, false) => actions.push(Action::View),
                 (Key::F4, false, false, false) => actions.push(Action::Edit),
                 (Key::F5, false, false, false) => actions.push(Action::Copy),
+                (Key::F5, false, true, false) => actions.push(Action::CopyAs),
                 (Key::F6, false, false, false) => actions.push(Action::Move),
                 (Key::F7, false, false, false) => actions.push(Action::Mkdir),
                 (Key::F8, false, s, false) | (Key::Delete, false, s, false) => actions.push(Action::Delete(s)),
@@ -990,6 +1020,30 @@ impl App {
                 }
                 self.open_dialog(Dialog::CopyMove { kind, sources, dest, overwrite: Overwrite::Skip, from_drop: !same_dir });
             }
+            Action::CopyAs => {
+                let sources = self.tab().targets();
+                if sources.is_empty() {
+                    return;
+                }
+                // nhiều mục thì không đặt tên từng cái được: chép như F5.
+                // Chế độ 1 khung: hộp thoại của F5 cho nhập cả nơi đến lẫn tên mới
+                if sources.len() > 1 || self.cfg.single_panel {
+                    self.apply(Action::Copy, ctx);
+                    return;
+                }
+                let src = &sources[0];
+                let is_dir = self.tab().entries.iter().any(|e| e.is_dir && e.path == *src);
+                let d = Dialog::Name {
+                    kind: JobKind::Copy,
+                    path: src.clone(),
+                    is_dir,
+                    dir: self.panels[self.other()].tab().path.clone(),
+                    name: fsutil::file_name(src),
+                    clash: None,
+                    checking: None,
+                };
+                self.open_dialog(d);
+            }
             Action::Mkdir => {
                 let name = match self.tab().current() {
                     Some(e) if !e.is_parent => e.stem().to_string(),
@@ -1001,7 +1055,15 @@ impl App {
                 if let Some(e) = self.tab().current()
                     && !e.is_parent
                 {
-                    let d = Dialog::Rename { path: e.path.clone(), name: e.name.clone(), clash: None };
+                    let d = Dialog::Name {
+                        kind: JobKind::Rename,
+                        path: e.path.clone(),
+                        is_dir: e.is_dir,
+                        dir: e.path.parent().unwrap_or(Path::new("")).to_path_buf(),
+                        name: e.name.clone(),
+                        clash: None,
+                        checking: None,
+                    };
                     self.open_dialog(d);
                 }
             }
@@ -1475,6 +1537,9 @@ impl App {
                 if ui.add(egui::Button::new(tr("Sao chép")).shortcut_text("F5")).clicked() {
                     acts.push(Action::Copy);
                 }
+                if ui.add(egui::Button::new(tr("Sao chép với tên mới…")).shortcut_text("Shift+F5")).clicked() {
+                    acts.push(Action::CopyAs);
+                }
                 if ui.add(egui::Button::new(tr("Di chuyển")).shortcut_text("F6")).clicked() {
                     acts.push(Action::Move);
                 }
@@ -1886,7 +1951,7 @@ impl App {
                 (tr("F2 Đổi tên"), || Action::Rename),
                 (tr("F3 Xem"), || Action::View),
                 (tr("F4 Sửa"), || Action::Edit),
-                (tr("F5 Sao chép"), || Action::Copy),
+                (tr("Shift+F5 Sao chép"), || Action::CopyAs),
                 (tr("F6 Di chuyển"), || Action::Move),
                 (tr("F7 Thư mục mới"), || Action::Mkdir),
                 (tr("F8 Xóa"), || Action::Delete(false)),
@@ -3014,15 +3079,20 @@ impl App {
                         }
                     });
                 }
-                Dialog::Rename { path, name, clash } => {
-                    ui.heading(tr("Đổi tên"));
+                Dialog::Name { kind, path, is_dir, dir, name, clash, checking } => {
+                    let copy = *kind == JobKind::Copy;
+                    ui.heading(if copy { tr("Sao chép với tên mới") } else { tr("Đổi tên") });
+                    if copy {
+                        ui.label(tf("Vào: {}", &[&dir.display()]));
+                    }
                     let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                     if focus {
                         r.request_focus();
-                        // chọn phần tên (không gồm đuôi)
                         if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-                            let end = name.rfind('.').filter(|&i| i > 0 && !path.is_dir()).unwrap_or(name.len());
-                            let end = name[..end].chars().count();
+                            // đổi tên: chọn phần tên (không gồm đuôi).
+                            // sao chép: con trỏ ở đầu, gõ ngay được số thứ tự
+                            let end = name.rfind('.').filter(|&i| i > 0 && !*is_dir).unwrap_or(name.len());
+                            let end = if copy { 0 } else { name[..end].chars().count() };
                             st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
                                 egui::text::CCursor::new(0),
                                 egui::text::CCursor::new(end),
@@ -3032,8 +3102,31 @@ impl App {
                     }
                     if r.changed() {
                         *clash = None; // đang gõ tên khác
+                        *checking = None;
                     }
                     let mut go = None;
+                    // kết quả kiểm tra tên trùng từ luồng nền
+                    if let Some(c) = checking {
+                        match c.rx.try_recv() {
+                            Ok(None) => {
+                                go = Some((c.target.clone(), Overwrite::Skip));
+                                *checking = None;
+                            }
+                            Ok(Some(found)) => {
+                                *clash = Some(found);
+                                *checking = None;
+                                r.request_focus();
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                // thường xong ngay: chỉ báo khi phải chờ lâu, để hộp thoại không nháy
+                                if c.since.elapsed().as_millis() > 300 {
+                                    ui.weak(tr("Đang kiểm tra tên trùng…"));
+                                }
+                                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => *checking = None,
+                        }
+                    }
                     if let Some(c) = clash {
                         ui.add_space(4.0);
                         ui.colored_label(
@@ -3041,10 +3134,20 @@ impl App {
                             tf("Đã có mục tên \"{}\" trong thư mục này. Gõ tên khác, hoặc chọn:", &[&fsutil::file_name(&c.target)]),
                         );
                         ui.weak(tf("Mục đã có: {}", &[&c.old_info]));
-                        ui.weak(tf("Mục đang đổi tên: {}", &[&c.new_info]));
+                        ui.weak(if copy {
+                            tf("Mục đang sao chép: {}", &[&c.new_info])
+                        } else {
+                            tf("Mục đang đổi tên: {}", &[&c.new_info])
+                        });
                         ui.horizontal_wrapped(|ui| {
                             if let Some(f) = &c.free
-                                && ui.button(tf("Đổi thành \"{}\"", &[&fsutil::file_name(f)])).clicked()
+                                && ui
+                                    .button(if copy {
+                                        tf("Dùng tên \"{}\"", &[&fsutil::file_name(f)])
+                                    } else {
+                                        tf("Đổi thành \"{}\"", &[&fsutil::file_name(f)])
+                                    })
+                                    .clicked()
                             {
                                 go = Some((f.clone(), Overwrite::Skip));
                             }
@@ -3059,31 +3162,38 @@ impl App {
                         });
                         ui.add_space(4.0);
                     }
+                    // dấu ":" khi chép sẽ tạo luồng dữ liệu ẩn thay vì file, "\\" sẽ chép sang thư mục khác
+                    let bad = copy && name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']);
+                    if bad {
+                        ui.colored_label(Color32::from_rgb(200, 60, 60), tr("Tên không được chứa các ký tự \\ / : * ? \" < > |"));
+                    }
                     ui.horizontal(|ui| {
-                        if ui.button(tr("Đổi tên")).clicked() || (enter && r.lost_focus()) {
-                            let np = path.with_file_name(name.trim());
-                            if np == *path || name.trim().is_empty() {
+                        let ok = ui.button(if copy { "  OK  " } else { tr("Đổi tên") }).clicked();
+                        if (ok || (enter && r.lost_focus())) && checking.is_none() && go.is_none() {
+                            let np = dir.join(name.trim());
+                            if name.trim().is_empty() || (!copy && np == *path) {
                                 close = true;
-                            } else if fsutil::rename_clash(path, &np) {
-                                // Enter lần nữa cũng chỉ kiểm tra lại, không ghi đè
-                                *clash = Some(RenameClash::new(path, np));
+                            } else if bad {
                                 r.request_focus();
                             } else {
-                                go = Some((np, Overwrite::Skip));
+                                // Enter lần nữa cũng chỉ kiểm tra lại, không ghi đè
+                                *clash = None;
+                                *checking = Some(NameCheck::start(*kind, path.clone(), np, ctx.clone()));
                             }
-                        }
-                        if let Some((np, ow)) = go {
-                            if ow == Overwrite::Overwrite && self.path_busy(JobKind::Rename, &np) {
-                                self.set_status(tf("Bỏ qua {} mục đang được tác vụ khác xử lý", &[&1]));
-                            } else {
-                                self.start_job(JobKind::Rename, vec![path.clone()], np, ow, ctx);
-                            }
-                            close = true;
                         }
                         if ui.button(tr("Hủy")).clicked() {
                             close = true;
+                            go = None;
                         }
                     });
+                    if let Some((np, ow)) = go {
+                        if ow == Overwrite::Overwrite && self.path_busy(JobKind::Rename, &np) {
+                            self.set_status(tf("Bỏ qua {} mục đang được tác vụ khác xử lý", &[&1]));
+                        } else {
+                            self.start_job(*kind, vec![path.clone()], np, ow, ctx);
+                        }
+                        close = true;
+                    }
                 }
                 Dialog::Delete { sources, permanent } => {
                     ui.heading(if *permanent { tr("Xóa vĩnh viễn") } else { tr("Xóa vào Thùng rác") });
@@ -3607,6 +3717,9 @@ impl App {
             (tr("Sao chép sang khung kia"), tr("Di chuyển sang khung kia"))
         };
         out.push(add(&mut table, format!("{copy}\tF5"), Action::Copy));
+        if files.len() == 1 {
+            out.push(add(&mut table, format!("{}\tShift+F5", tr("Sao chép với tên mới…")), Action::CopyAs));
+        }
         out.push(add(&mut table, format!("{mv}\tF6"), Action::Move));
         out.push(add(&mut table, format!("{}\tCtrl+Shift+C", tr("Chép đường dẫn")), Action::CopyPathText));
         (out, table)
@@ -4083,6 +4196,7 @@ const KEYS: &[(&str, &str)] = &[
     ("F3", "Xem file trong cửa sổ lớn"),
     ("F4", "Sửa bằng trình soạn thảo"),
     ("F5 / F6", "Sao chép / di chuyển sang khung kia"),
+    ("Shift+F5", "Sao chép một mục sang khung kia với tên mới"),
     ("F7", "Tạo thư mục"),
     ("F8 / Del, Shift+Del", "Xóa vào Thùng rác, xóa vĩnh viễn"),
     ("Ctrl+C / Ctrl+X / Ctrl+V", "Chép / cắt / dán file (dùng chung với Explorer)"),

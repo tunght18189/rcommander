@@ -45,6 +45,7 @@ Trả lời người dùng bằng tiếng Việt, ngắn gọn. Repo: `tunght181
 - **Thao tác nhanh:**
   - `Action` chạy ở cuối khung hình, còn mũi tên/đánh dấu có tác dụng ngay. Sau một phím lệnh, `handle_keys` để các phím còn lại sang khung hình kế (`key_queue`), nếu không lệnh sẽ nhắm nhầm file.
   - Tác vụ xong chỉ kéo con trỏ tới file mới khi con trỏ chưa rời mục lúc bắt đầu (`Job::origin`). File đã mất được bỏ khỏi danh sách ngay (`Tab::remove_gone`).
+- **Hộp đặt tên (`Dialog::Name`)** dùng chung cho F2 và Shift+F5 (`Action::CopyAs`). Kiểm tra tên trùng chạy ở luồng nền (`NameCheck`): luồng giao diện không được đọc file trong hộp này, vì phần mềm bảo mật có thể giữ lệnh đọc.
 - **Không hỏi xác nhận khi sao chép/di chuyển**, chỉ hỏi khi trùng tên file (`confirm_drop` mặc định false).
 - **Không thêm thư viện nặng** nếu chưa hỏi. Không commit `dist/`, `target/`.
 
@@ -62,13 +63,16 @@ Trả lời người dùng bằng tiếng Việt, ngắn gọn. Repo: `tunght181
 5. Theo dõi bằng `gh run watch`.
 
 ## Tiến độ bàn giao hiện tại
-- Bản phát hành mới nhất: v0.7.11 (nút 👁 Xem nội dung / Ctrl+Shift+Q trong khung xem trước, `Config::preview_files`; đổi tên trùng thì cho chọn tên khác hoặc ghi đè). Người dùng đã thử, ổn. Khi người dùng báo tính năng mới không chạy, xem phiên bản exe đang dùng trước: ngày 24/12/2026 máy vẫn chạy 0.7.7. Bản v0.7.8 người dùng đã thử, ổn.
+- Bản phát hành mới nhất: v0.7.12 (Shift+F5 và nút ở thanh dưới: sao chép kèm đặt tên, phím F5 vẫn chép ngay; kiểm tra tên trùng chạy nền), chưa có kết quả thử của người dùng.
+- Bản v0.7.11 (nút 👁 Xem nội dung / Ctrl+Shift+Q trong khung xem trước, `Config::preview_files`; đổi tên trùng thì cho chọn tên khác hoặc ghi đè). Người dùng đã thử, ổn. Khi người dùng báo tính năng mới không chạy, xem phiên bản exe đang dùng trước: ngày 24/12/2026 máy vẫn chạy 0.7.7. Bản v0.7.8 người dùng đã thử, ổn.
 - **Người dùng đã thử trên Windows (23/12/2026), kết quả khả quan:** kéo thả tab, thanh cuộn/vạch đánh dấu khung, xem trước 7z/rar, chế độ ▶ khi tắt tự phát, chặn tác vụ trùng. Video phát được.
 - **App tự đóng khi xóa/di chuyển/đổi tên nhanh; file thành chữ thường và không biến mất:** nhiều khả năng do phần mềm bảo mật giám sát hành vi (Trend Micro), không phải do khung xem trước.
   - Dấu hiệu: thoát với code 0, không có `crash.log`; xem (chỉ đọc) `…\Trend Micro\Client Server Security Agent\Misc\AEGIS_BM.log`.
   - Cách xử lý: xin người quản trị thêm ngoại lệ, về lâu dài ký số exe. Không sửa app để né. Không chạy thử di chuyển file hàng loạt trên máy có phần mềm này.
 - **Treo khi đổi tên (0.7.6, 23/12/2026):** Event Log ghi `AppHangXProcB1`, chờ WINWORD.EXE. Đã chuyển khung xem trước và đổi tên khỏi luồng giao diện, phát hành ở v0.7.7, chưa có kết quả thử với file Word thật. Lần treo 14:16:40 cùng ngày lại trùng giây với một mục Trend Micro.
 - **Lỗi khi thao tác nhanh (23/12/2026):** đã sửa phần của app (xem mục Thao tác nhanh), phát hành ở v0.7.9, chưa có kết quả thử của người dùng. Từ v0.7.7 không còn mục treo trong Event Log, nhưng log Trend Micro vẫn có mục về RCommander (14:35–14:45, 16:02, 16:42).
+- **Trend Micro và quy trình của người dùng (25/12/2026, v0.7.11):** F6 cặp Word+PDF từ `WAKOT12` sang `MSDS\WAKO` → F5 bản PDF sang thư mục lô hàng → đổi tên thêm số thứ tự; app bị tắt quanh bước đổi tên. Cần ngoại lệ giám sát hành vi. Đã thêm Shift+F5 cho tiện quy trình này, phát hành ở v0.7.12.
+- **Crash 10:01 ngày 25/12/2026:** panic egui-wgpu "Failed to create staging buffer", chưa sửa; tạm dùng bản OpenGL.
 - **Chưa rõ nguyên nhân:** 3 lần crash `0xc0000409` ở 0.7.1/0.7.3 (16–18/12/2026). Nếu lặp lại, xem `crash.log`.
 - **Ý tưởng đã đề xuất, chưa làm:** kéo tab sang khung kia.
 - **Giới hạn đã biết:**

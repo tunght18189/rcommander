@@ -92,6 +92,7 @@ Bạn cũng có thể biến bản thường thành portable: tạo một file t
 
 **Thao tác file**
 - F5 sao chép, F6 di chuyển (chạy nền, có tiến trình và nút Hủy), F7 tạo thư mục, F2 đổi tên, F8/Del xóa vào Thùng rác, Shift+Del xóa vĩnh viễn.
+- **Shift+F5 sao chép với tên mới**: chép một file hoặc thư mục sang khung kia và đặt tên ngay. Ô tên hiện sẵn tên cũ, con trỏ ở đầu để tiện thêm số thứ tự như `59. `; giữ nguyên tên thì bấm OK. Nút sao chép ở thanh dưới dùng lệnh này; phím F5 vẫn chép ngay, không hỏi. Khi chọn nhiều mục, hoặc ở chế độ 1 khung, Shift+F5 làm như F5.
 - Đổi tên trùng với mục đã có: hộp thoại giữ nguyên để gõ tên khác, dùng tên gợi ý dạng `tên (1)`, hoặc ghi đè (chỉ file lên file).
 - **Kéo thả**: kéo file sang khung kia hoặc vào một thư mục để sao chép (giữ Shift để di chuyển). Thả file từ Explorer vào khung để sao chép vào đó.
 - **Không hỏi xác nhận khi sao chép / di chuyển**: F5, F6, Ctrl+V, kéo thả giữa hai khung, kéo từ Explorer vào, thả lên nút thư mục, và lệnh "Sao chép / Di chuyển sang khung kia" trong menu chuột phải đều chép ngay.
@@ -189,6 +190,7 @@ Giao diện dùng thư viện [egui](https://github.com/emilk/egui) (bản 0.38)
 - *Open with…* menu.
 - Favorites (Ctrl+D).
 - Background copy and move with progress (F5/F6).
+- Shift+F5 copies one item to the other panel with a new name.
 - F7 new folder, F2 rename, F8 delete to Recycle Bin.
 - Ctrl+C/X/V shared with Explorer.
 - Quick search, filter (Ctrl+F), folder size (Space).

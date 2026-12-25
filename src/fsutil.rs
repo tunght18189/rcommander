@@ -487,15 +487,16 @@ fn locked_msg(p: &Path) -> String {
     tf("{}: file đang được chương trình khác mở, hãy đóng chương trình đó rồi thử lại", &[&p.display()])
 }
 
-/// Đổi tên `s` thành `t` thì có đụng một mục khác đã có không (chỉ đổi chữ hoa/thường thì không)
-pub fn rename_clash(s: &Path, t: &Path) -> bool {
-    path_key(s) != path_key(t) && fs::symlink_metadata(t).is_ok()
+/// Đổi tên / sao chép `s` thành `t` thì có đụng một mục đã có không.
+/// Đổi tên mà chỉ đổi chữ hoa/thường thì không tính.
+pub fn name_clash(kind: JobKind, s: &Path, t: &Path) -> bool {
+    (kind == JobKind::Copy || path_key(s) != path_key(t)) && fs::symlink_metadata(t).is_ok()
 }
 
 /// Đổi tên một mục. Chỉ ghi đè khi `ow` = Overwrite và cả hai đều là file
 /// (fs::rename trên Windows ghi đè mà không hỏi).
 fn rename_item(s: &Path, t: &Path, ow: Overwrite) -> Result<(), String> {
-    let clash = rename_clash(s, t);
+    let clash = name_clash(JobKind::Rename, s, t);
     if clash && (ow != Overwrite::Overwrite || s.is_dir() || t.is_dir()) {
         return Err(tf("Không đổi tên được: {}", &[&tf("đã có mục tên \"{}\"", &[&file_name(t)])]));
     }
@@ -840,7 +841,11 @@ mod rename_tests {
         let (a, b) = (d.join("a.txt"), d.join("b.txt"));
         fs::write(&a, "a").unwrap();
         fs::write(&b, "b").unwrap();
-        assert!(rename_clash(&a, &b) && !rename_clash(&a, &d.join("A.txt")) && !rename_clash(&a, &d.join("x.txt")));
+        assert!(
+            name_clash(JobKind::Rename, &a, &b)
+                && !name_clash(JobKind::Rename, &a, &d.join("A.txt"))
+                && !name_clash(JobKind::Rename, &a, &d.join("x.txt"))
+        );
         assert_eq!(free_name(&b, false).unwrap(), d.join("b (1).txt"));
         assert_eq!(free_name(&d.join("v1.2"), true).unwrap(), d.join("v1.2 (1)"));
         // không bao giờ ghi đè lên thư mục, hay lấy thư mục ghi đè file
@@ -849,6 +854,32 @@ mod rename_tests {
         assert!(rename_item(&a, &b, Overwrite::Overwrite).is_ok());
         assert!(!a.exists());
         assert_eq!(fs::read_to_string(&b).unwrap(), "a");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Shift+F5: chép một file sang thư mục khác với tên mới, file gốc giữ nguyên
+    #[test]
+    fn copy_with_new_name() {
+        let d = std::env::temp_dir().join(format!("rc_copyas_{}", std::process::id()));
+        let to = d.join("to");
+        fs::create_dir_all(&to).unwrap();
+        let (a, t) = (d.join("a.pdf"), to.join("59. a.pdf"));
+        fs::write(&a, "a").unwrap();
+        assert!(!name_clash(JobKind::Copy, &a, &t));
+        let job = Job {
+            kind: JobKind::Copy,
+            title: String::new(),
+            sources: vec![a.clone()],
+            state: Mutex::default(),
+            cancel: AtomicBool::new(false),
+            origin: None,
+        };
+        run_job(&job, std::slice::from_ref(&a), &t, Overwrite::Skip, &egui::Context::default());
+        assert!(job.state.lock().unwrap().errors.is_empty());
+        assert_eq!(fs::read_to_string(&t).unwrap(), "a");
+        assert!(a.exists() && !to.join("a.pdf").exists());
+        // đã có tên đó, hoặc giữ nguyên tên trong cùng thư mục: phải hỏi
+        assert!(name_clash(JobKind::Copy, &a, &t) && name_clash(JobKind::Copy, &a, &a));
         fs::remove_dir_all(&d).unwrap();
     }
 
